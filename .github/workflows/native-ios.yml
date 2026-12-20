@@ -16,7 +16,7 @@ on:
 jobs:
   build:
     name: Unsigned iOS build
-    runs-on: macos-latest
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: native
@@ -27,6 +27,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: native/package-lock.json
+      - run: xcodebuild -version && xcodebuild -showsdks | grep iphoneos
       - run: npm ci
       - run: npm run typecheck
       - name: Generate Astryx shell
@@ -48,7 +49,7 @@ jobs:
   testflight:
     name: TestFlight upload
     if: github.event_name == 'workflow_dispatch' && inputs.testflight
-    runs-on: macos-latest
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: native
@@ -72,6 +73,7 @@ jobs:
             if [ -z "${!v}" ]; then echo "::error::Missing secret $v"; missing=1; fi
           done
           exit $missing
+      - run: xcodebuild -version && xcodebuild -showsdks | grep iphoneos
       - run: npm ci
       - run: npm run typecheck
       - name: Generate Astryx shell
