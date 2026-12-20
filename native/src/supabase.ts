@@ -1,38 +1,63 @@
-// Supabase config comes ONLY from the environment — never hardcoded.
-// This app lives in the public cixzhang/starlog repo: no project URL,
-// anon key, or tenant config in source. Set EXPO_PUBLIC_SUPABASE_URL and
-// EXPO_PUBLIC_SUPABASE_ANON_KEY in a local .env (gitignored, see
-// .env.example) or as EAS secrets for builds. The anon key is
-// publishable/RLS-gated, but supplied via env per Cindy's instruction;
-// the service_role key must NEVER be in this app. When the env vars are
-// unset, the app falls back to mock data (CI/export pass with no secrets).
-import Constants from 'expo-constants';
+// No keys in the shipped app. Supabase URL + anon key are entered on the
+// first-launch setup screen and stored only on this device (iOS Keychain
+// via expo-secure-store). Nothing is hardcoded, nothing comes from env,
+// and this repo is public. The anon key is publishable/RLS-gated; the
+// service_role key must NEVER be entered here.
+import * as SecureStore from 'expo-secure-store';
 import {createClient, type SupabaseClient} from '@supabase/supabase-js';
 
-type Extra = {supabaseUrl?: string; supabaseAnonKey?: string};
+const URL_KEY = 'starlog.supabase.url';
+const ANON_KEY = 'starlog.supabase.anonKey';
 
-function config(): {url: string; anonKey: string} | null {
-  const extra = (Constants.expoConfig?.extra ?? {}) as Extra;
-  const url = (process.env.EXPO_PUBLIC_SUPABASE_URL ?? extra.supabaseUrl ?? '').trim();
-  const anonKey = (
-    process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ??
-    extra.supabaseAnonKey ??
-    ''
-  ).trim();
+export type StoredConfig = {url: string; anonKey: string};
+
+export async function loadConfig(): Promise<StoredConfig | null> {
+  const [url, anonKey] = await Promise.all([
+    SecureStore.getItemAsync(URL_KEY),
+    SecureStore.getItemAsync(ANON_KEY),
+  ]);
   if (!url || !anonKey) return null;
-  return {url: url.replace(/\/+$/, ''), anonKey};
+  return {url, anonKey};
 }
 
-let client: SupabaseClient | null | undefined;
+export async function saveConfig(cfg: StoredConfig): Promise<void> {
+  await SecureStore.setItemAsync(URL_KEY, cfg.url.replace(/\/+$/, ''));
+  await SecureStore.setItemAsync(ANON_KEY, cfg.anonKey.trim());
+}
 
-export function supabase(): SupabaseClient | null {
-  if (client !== undefined) return client;
-  const cfg = config();
-  client = cfg ? createClient(cfg.url, cfg.anonKey) : null;
+export async function clearConfig(): Promise<void> {
+  await SecureStore.deleteItemAsync(URL_KEY);
+  await SecureStore.deleteItemAsync(ANON_KEY);
+  client = null;
+  tenantIdCache = null;
+}
+
+let client: SupabaseClient | null = null;
+let clientFor: string | null = null;
+
+export function supabase(cfg: StoredConfig): SupabaseClient {
+  const key = `${cfg.url}|${cfg.anonKey}`;
+  if (!client || clientFor !== key) {
+    client = createClient(cfg.url, cfg.anonKey);
+    clientFor = key;
+    tenantIdCache = null;
+  }
   return client;
 }
 
-export const isConfigured = () => supabase() !== null;
+/** Validate setup input with a real query before storing anything. */
+export async function validateConfig(cfg: StoredConfig): Promise<void> {
+  const url = cfg.url.trim().replace(/\/+$/, '');
+  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(url)) {
+    throw new Error('URL should look like https://<project-ref>.supabase.co');
+  }
+  if (cfg.anonKey.trim().length < 20) {
+    throw new Error('That anon key looks too short.');
+  }
+  const sb = createClient(url, cfg.anonKey.trim());
+  const {error} = await sb.from('tenants').select('id').limit(1);
+  if (error) throw new Error(`Could not connect: ${error.message}`);
+}
 
 let tenantIdCache: string | null = null;
 
@@ -48,29 +73,29 @@ async function tenantId(sb: SupabaseClient): Promise<string> {
   return tenantIdCache;
 }
 
-export type RemoteEntry = {id: string; date: string; prompt: string; body: string};
+export type Entry = {id: string; date: string; prompt: string; body: string};
 
 /** Today's prompt (prompts.prompt_date = today, local) or the latest one. */
-export async function fetchTodaysPrompt(): Promise<string | null> {
-  const sb = supabase();
-  if (!sb) return null;
+export async function fetchTodaysPrompt(cfg: StoredConfig): Promise<string> {
+  const sb = supabase(cfg);
   const tid = await tenantId(sb);
-  const today = localDate();
   const {data, error} = await sb
     .from('prompts')
     .select('body,prompt_date')
     .eq('tenant_id', tid)
-    .lte('prompt_date', today)
+    .lte('prompt_date', localDate())
     .order('prompt_date', {ascending: false})
     .limit(1);
   if (error) throw error;
-  return data?.[0]?.body ?? null;
+  return data?.[0]?.body ?? 'No prompt yet for today.';
 }
 
 /** Recent entries, newest first, with their day's prompt when present. */
-export async function fetchRecentEntries(limit = 14): Promise<RemoteEntry[]> {
-  const sb = supabase();
-  if (!sb) return [];
+export async function fetchRecentEntries(
+  cfg: StoredConfig,
+  limit = 14,
+): Promise<Entry[]> {
+  const sb = supabase(cfg);
   const tid = await tenantId(sb);
   const {data, error} = await sb
     .from('entries')
@@ -99,13 +124,14 @@ export async function fetchRecentEntries(limit = 14): Promise<RemoteEntry[]> {
 }
 
 /**
- * Save today's entry. Note: anon-role write access depends on the
- * project's RLS policies; if the insert is rejected, the caller keeps
- * the entry locally and surfaces the error.
+ * Save today's entry. Anon-role write access depends on the project's
+ * RLS policies; if rejected, the caller keeps the text and says so.
  */
-export async function saveTodaysEntry(body: string): Promise<void> {
-  const sb = supabase();
-  if (!sb) throw new Error('Supabase not configured');
+export async function saveTodaysEntry(
+  cfg: StoredConfig,
+  body: string,
+): Promise<void> {
+  const sb = supabase(cfg);
   const tid = await tenantId(sb);
   const {error} = await sb.from('entries').insert({
     tenant_id: tid,

@@ -13,6 +13,9 @@
     "android": {
       "package": "com.cixzhang.starlognative"
     },
-    "plugins": ["@astryxdesign/react-native-expo"]
+    "plugins": [
+      "@astryxdesign/react-native-expo",
+      "expo-secure-store"
+    ]
   }
 }

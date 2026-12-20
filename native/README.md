@@ -4,15 +4,14 @@ Lives in `native/` inside the public `cixzhang/starlog` repo (the PWA is
 in `pwa/`; Vercel builds from there, so this directory does not affect
 PWA deploys). **Public repo — no secrets in here, ever:** no Supabase
 URL/keys/tokens or tenant config, no Apple/EAS credentials, no `.env`
-files. The app is mock-data only with no backend; any future backend
-config must be injected at build time from EAS/GitHub secrets and
-documented here as placeholders only. `.gitignore` covers `.env*`,
+files, and no keys in the shipped app either (setup stores them on the
+device only). `.gitignore` covers `.env*`,
 `*.p8`, `*.p12`, provisioning profiles, and `credentials/`.
 
 A first Astryx React Native app for Cindy's iPhone Duo: today's journaling
-prompt, a local entry composer, and recent entries. Connects to the
-Starlog Supabase backend **only via environment config** (below); with
-no env vars set it falls back to mock data and makes no network calls.
+prompt, an entry composer, and recent entries. **No keys in the shipped
+app:** first launch asks for the Supabase URL + anon key and stores them
+only on the device (iOS Keychain). No demo mode — setup is required.
 
 Layout adapts to the Duo via `useWindowDimensions`: below 700pt wide
 (folded) it's one column; at 700pt+ (unfolded) it's two panes — entries
@@ -41,21 +40,23 @@ list left, prompt + composer + selected entry right.
   `Text`, `Card`, `VStack`, `HStack`, `Divider`, `TextArea`, `Button`.
   Plain RN `ScrollView`/`View`/`Pressable` only for page layout.
 
-## Backend config (no hardcoded keys)
+## Backend config (keys live on the device only)
 
-Config comes only from the environment — this repo is public, so no
-Supabase URL, anon key, or tenant config in source, ever:
+This repo is public and the shipped app contains no keys at all:
 
-- Local dev: copy `.env.example` to `.env` (gitignored) and fill in
-  `EXPO_PUBLIC_SUPABASE_URL` / `EXPO_PUBLIC_SUPABASE_ANON_KEY`.
-- EAS builds: set the same two as EAS secrets
-  (`eas secret:create --name EXPO_PUBLIC_SUPABASE_URL --value ...`).
-- The anon key is publishable/RLS-gated, but supplied via env per
-  Cindy's instruction. The **service_role key must never be in this
-  app**. Composer saves insert into `entries` (created_by `human`);
-  whether anon-role writes succeed depends on the project's RLS
-  policies — failures keep the entry locally and say so.
-- Unset env = mock-data fallback, so CI/export pass with no secrets.
+- First launch shows a setup screen: Supabase URL + anon key, validated
+  with a test query, then stored in the iOS Keychain via
+  `expo-secure-store`. Loaded from there on every launch.
+- "Reset setup" at the bottom forgets the stored keys and returns to
+  the setup screen (replace = reset, then enter new values).
+- No env vars, no EAS secrets, no hardcoded URL/key/project-ref in
+  source or bundle. The anon key is publishable/RLS-gated; the
+  **service_role key must never be entered in this app**.
+- Composer saves insert into `entries` (created_by `human`); whether
+  anon-role writes succeed depends on the project's RLS policies —
+  failures keep the text on screen and say so.
+- CI/export need no keys: the setup screen renders with no network at
+  bundle time.
 
 ## Run locally
 
