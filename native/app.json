@@ -3,11 +3,12 @@
     "name": "Starlog",
     "slug": "starlog-native",
     "version": "0.1.0",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "scheme": "starlog",
     "ios": {
       "bundleIdentifier": "com.cixzhang.starlognative",
-      "buildNumber": "1",
+      "buildNumber": "2",
       "supportsTablet": true
     },
     "android": {
