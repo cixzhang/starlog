@@ -9,7 +9,10 @@
     "ios": {
       "bundleIdentifier": "com.cixzhang.starlognative",
       "buildNumber": "2",
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "com.cixzhang.starlognative"
