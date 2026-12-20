@@ -124,8 +124,10 @@ export async function fetchRecentEntries(
 }
 
 /**
- * Save today's entry. Anon-role write access depends on the project's
- * RLS policies; if rejected, the caller keeps the text and says so.
+ * Save today's entry from the composer. Entry dates are unique per
+ * tenant, so appending to an existing entry updates its body.
+ * Anon-role write access depends on the project's RLS policies; if
+ * rejected, the caller keeps the text and says so.
  */
 export async function saveTodaysEntry(
   cfg: StoredConfig,
@@ -133,9 +135,26 @@ export async function saveTodaysEntry(
 ): Promise<void> {
   const sb = supabase(cfg);
   const tid = await tenantId(sb);
+  const today = localDate();
+  const {data: existing, error: readError} = await sb
+    .from('entries')
+    .select('id,body_text')
+    .eq('tenant_id', tid)
+    .eq('entry_date', today)
+    .maybeSingle();
+  if (readError) throw readError;
+  if (existing) {
+    const merged = `${existing.body_text.replace(/\s+$/, '')}\n\n${body}`;
+    const {error} = await sb
+      .from('entries')
+      .update({body_text: merged})
+      .eq('id', existing.id);
+    if (error) throw error;
+    return;
+  }
   const {error} = await sb.from('entries').insert({
     tenant_id: tid,
-    entry_date: localDate(),
+    entry_date: today,
     body_text: body,
     body_format: 'starlog-md-1',
     created_by: 'human',
@@ -147,4 +166,120 @@ function localDate(): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// --- PWA-matched reads (row shapes mirror spec/tables.sql) ---
+
+export interface JournalEntry {
+  id: string;
+  entry_date: string; // yyyy-mm-dd
+  body_text: string;
+  body_format: string;
+}
+
+export interface JournalPrompt {
+  id: string;
+  prompt_date: string;
+  body: string;
+}
+
+export interface JournalReminder {
+  id: string;
+  title: string;
+  detail: string;
+  remind_at: string; // ISO timestamptz
+  /** Null = single instant; set = multi-day span (inclusive). */
+  end_at: string | null;
+  importance: 'low' | 'normal' | 'high';
+  urgency: 'low' | 'normal' | 'high';
+  status: 'open' | 'done' | 'dismissed';
+}
+
+export async function getTenantId(cfg: StoredConfig): Promise<string> {
+  return tenantId(supabase(cfg));
+}
+
+/** Entries for the given dates (entry_date is unique per tenant). */
+export async function fetchEntriesByDates(
+  cfg: StoredConfig,
+  tid: string,
+  dates: string[],
+): Promise<JournalEntry[]> {
+  if (dates.length === 0) return [];
+  const {data, error} = await supabase(cfg)
+    .from('entries')
+    .select('id,entry_date,body_text,body_format')
+    .eq('tenant_id', tid)
+    .in('entry_date', dates);
+  if (error) throw error;
+  return (data ?? []) as JournalEntry[];
+}
+
+/** Prompts for the given dates (prompt_date is unique per tenant). */
+export async function fetchPromptsByDates(
+  cfg: StoredConfig,
+  tid: string,
+  dates: string[],
+): Promise<JournalPrompt[]> {
+  if (dates.length === 0) return [];
+  const {data, error} = await supabase(cfg)
+    .from('prompts')
+    .select('id,prompt_date,body')
+    .eq('tenant_id', tid)
+    .in('prompt_date', dates);
+  if (error) throw error;
+  return (data ?? []) as JournalPrompt[];
+}
+
+/** Entry dates in [from, to] that have entries — for the calendar dots. */
+export async function fetchEntryDates(
+  cfg: StoredConfig,
+  tid: string,
+  from: string,
+  to: string,
+): Promise<string[]> {
+  const {data, error} = await supabase(cfg)
+    .from('entries')
+    .select('entry_date')
+    .eq('tenant_id', tid)
+    .gte('entry_date', from)
+    .lte('entry_date', to);
+  if (error) throw error;
+  return [...new Set((data ?? []).map(r => r.entry_date as string))];
+}
+
+/** Open reminders with remind_at in [fromIso, toIso). */
+export async function fetchReminders(
+  cfg: StoredConfig,
+  tid: string,
+  fromIso: string,
+  toIso: string,
+): Promise<JournalReminder[]> {
+  const sb = supabase(cfg);
+  const query = (cols: string) =>
+    sb
+      .from('reminders')
+      .select(cols)
+      .eq('tenant_id', tid)
+      .eq('status', 'open')
+      .gte('remind_at', fromIso)
+      .lt('remind_at', toIso)
+      .order('remind_at');
+  const {data, error} = await query(
+    'id,title,detail,remind_at,end_at,importance,urgency,status',
+  );
+  if (!error) return (data ?? []) as unknown as JournalReminder[];
+  // Backends that haven't applied migration 0005 have no end_at column;
+  // fall back so reminders still load (spans just won't render).
+  if (/end_at/.test(error.message)) {
+    const retry = await query(
+      'id,title,detail,remind_at,importance,urgency,status',
+    );
+    if (retry.error) throw retry.error;
+    return ((retry.data ?? []) as unknown as JournalReminder[]).map(r => ({
+      ...r,
+      end_at: null,
+    }));
+  }
+  throw error;
 }
