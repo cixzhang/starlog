@@ -1,0 +1,17 @@
+node_modules/
+ios/
+android/
+.astryx/
+.expo/
+dist/
+*.log
+.DS_Store
+# Secrets — this lives in the public cixzhang/starlog repo. Never commit:
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.mobileprovision
+credentials/
+credentials.json
