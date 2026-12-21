@@ -1,8 +1,19 @@
-// Journal screen, matching the PWA grid: weekday columns side by side
-// (1 on phone, 3 unfolded), week rows aligned across columns under one
-// shared vertical scroll, more weeks loading as you scroll either way.
-// Sheets carry the entry, prompt/reminder annotations, and — native
-// only, by Cindy's choice — a composer in today's sheet.
+// Journal: seven persistent weekday sheets in a horizontal carousel,
+// copying the PWA's layout behavior exactly.
+//
+// Each weekday (Mon..Sun) owns a column; the carousel keeps the current
+// weekday at strip index 3 with three buffered columns on each side.
+// Swiping animates the strip one column over, then the weekday advances
+// and the columns reorder underneath — the new current column lands at
+// index 3 with no visual jump, and cycling is infinite in both
+// directions. Wide screens (>=768pt, Duo unfolded) show prev/current/
+// next with current centered; phone shows current only.
+//
+// Vertically there is one shared scroll container. Each column renders
+// its dates on a fixed 30,000pt canvas with k=0 (this week) anchored at
+// 15,000pt, so columns align at k=0 by construction and prepending
+// weeks never shifts content. The window starts at ±8 weeks and extends
+// by 8 near the rendered content edges.
 import React, {
   useCallback,
   useEffect,
@@ -11,6 +22,9 @@ import React, {
   useState,
 } from 'react';
 import {
+  Animated,
+  Easing,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -35,7 +49,6 @@ import {
   daysBetween,
   formatShort,
   isoWeekday,
-  mondayOf,
   parseISODate,
   toISODate,
 } from './dates';
@@ -51,20 +64,34 @@ import {
   type StoredConfig,
 } from './supabase';
 
-const INITIAL_WEEKS = 3;
-const LOAD_WEEKS = 4;
+const CONTAINER_HEIGHT = 30000;
+const MIDDLE = CONTAINER_HEIGHT / 2;
+const SWIPE_THRESHOLD = 80;
+const EDGE_PX = 800;
+const HEADER_MARGIN = 80;
 
-function relativeLabel(k: number): string | null {
-  if (k === 0) return 'this week';
-  if (k === 1) return 'next week';
-  if (k === -1) return 'last week';
-  if (k > 1) return `${k} weeks out`;
-  return `${-k} weeks ago`;
+export interface WeekdayControls {
+  move: (delta: number) => void;
+  goToday: () => void;
 }
 
 export interface JumpTarget {
   iso: string;
   nonce: number;
+}
+
+/** Carousel column order: the given weekday is always at index 3. */
+function orderFor(w: number): number[] {
+  return Array.from({length: 7}, (_, i) => ((((w - 3 - 1 + i) % 7) + 7) % 7) + 1);
+}
+
+function relativeLabel(k: number): string | null {
+  if (k === 0) return 'this week';
+  if (k === 1) return 'next week';
+  if (k === -1) return 'last week';
+  if (k === 2 || k === 3) return `${k} weeks out`;
+  if (k === -2 || k === -3) return `${-k} weeks ago`;
+  return null;
 }
 
 interface JournalProps {
@@ -74,8 +101,8 @@ interface JournalProps {
   refreshNonce: number;
   weekday: number;
   onWeekdayChange: (w: number) => void;
-  /** Increment to scroll back to today (header token tap). */
-  goTodayNonce: number;
+  weekStart: 1 | 7;
+  onControls: (ctl: WeekdayControls | null) => void;
 }
 
 export function Journal({
@@ -85,49 +112,70 @@ export function Journal({
   refreshNonce,
   weekday,
   onWeekdayChange,
-  goTodayNonce,
+  weekStart,
+  onControls,
 }: JournalProps) {
   const {width, height} = useWindowDimensions();
   const {tokens} = useAstryx();
-  const today = useMemo(() => new Date(), []);
-  const todayIso = toISODate(today);
-  const visibleCols = width >= 700 ? 3 : 1;
-  const colW = width / visibleCols;
+  const isWide = width >= 768;
+  const colW = isWide ? width / 3 : width;
+  const baseOffset = isWide ? -2 * colW : -3 * colW;
 
-  const [minK, setMinK] = useState(-INITIAL_WEEKS);
-  const [maxK, setMaxK] = useState(INITIAL_WEEKS);
+  const [now] = useState(() => new Date());
+  const todayIso = toISODate(now);
+  const [past, setPast] = useState(8);
+  const [future, setFuture] = useState(8);
   const [entries, setEntries] = useState<Record<string, JournalEntry>>({});
   const [prompts, setPrompts] = useState<Record<string, JournalPrompt>>({});
   const [reminders, setReminders] = useState<JournalReminder[]>([]);
   const [error, setError] = useState('');
+  const [heights, setHeights] = useState<Record<string, number>>({});
   const fetchedDates = useRef<Set<string>>(new Set());
   const reminderRange = useRef<{from: number; to: number} | null>(null);
-  const loadingMore = useRef(false);
-
-  const hRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const vRef = useRef<React.ElementRef<typeof ScrollView>>(null);
-  const rowOffsets = useRef<Record<number, number>>({});
-  const anchored = useRef(false);
+  const initialized = useRef(false);
+  const extendCooldown = useRef(false);
   const weekdayRef = useRef(weekday);
   weekdayRef.current = weekday;
 
-  const monday = useMemo(() => mondayOf(today), [today]);
-  const dateFor = useCallback(
-    (w: number, k: number) => addDays(monday, w - 1 + 7 * k),
-    [monday],
+  const dragX = useRef(new Animated.Value(0)).current;
+  const animating = useRef(false);
+
+  // Anchors: each weekday's date in the current week (per week start).
+  const anchors = useMemo(() => {
+    const start = addDays(now, -((isoWeekday(now) - weekStart + 7) % 7));
+    const arr: Date[] = [];
+    for (let w = 1; w <= 7; w++) {
+      arr[w] = addDays(start, (w - weekStart + 7) % 7);
+    }
+    return arr;
+  }, [now, weekStart]);
+
+  const order = useMemo(() => orderFor(weekday), [weekday]);
+
+  const datesFor = useCallback(
+    (w: number) => {
+      const out: Array<{k: number; date: Date; iso: string}> = [];
+      for (let k = -past; k <= future; k++) {
+        const date = addDays(anchors[w], k * 7);
+        out.push({k, date, iso: toISODate(date)});
+      }
+      return out;
+    },
+    [anchors, past, future],
   );
 
-  const loadRange = useCallback(
-    async (fromK: number, toK: number, force = false) => {
+  const loadWindow = useCallback(
+    async (force = false) => {
       const dates: string[] = [];
-      for (let k = fromK; k <= toK; k++) {
-        for (let w = 1; w <= 7; w++) {
-          const iso = toISODate(dateFor(w, k));
+      for (let w = 1; w <= 7; w++) {
+        for (let k = -past; k <= future; k++) {
+          const iso = toISODate(addDays(anchors[w], k * 7));
           if (force || !fetchedDates.current.has(iso)) dates.push(iso);
         }
       }
-      const remFrom = addDays(monday, 7 * fromK - 30).getTime();
-      const remTo = addDays(monday, 7 * (toK + 1)).getTime();
+      const remFrom = addDays(anchors[weekStart], -past * 7 - 30).getTime();
+      const remTo = addDays(anchors[weekStart], (future + 1) * 7 + 30).getTime();
       const needReminders =
         force ||
         !reminderRange.current ||
@@ -145,8 +193,12 @@ export function Journal({
             ? fetchReminders(
                 cfg,
                 tenantId,
-                new Date(Math.min(remFrom, reminderRange.current?.from ?? remFrom)).toISOString(),
-                new Date(Math.max(remTo, reminderRange.current?.to ?? remTo)).toISOString(),
+                new Date(
+                  Math.min(remFrom, reminderRange.current?.from ?? remFrom),
+                ).toISOString(),
+                new Date(
+                  Math.max(remTo, reminderRange.current?.to ?? remTo),
+                ).toISOString(),
               )
             : Promise.resolve(null),
         ]);
@@ -172,21 +224,22 @@ export function Journal({
         }
         setError('');
       } catch (e) {
-        setError(e instanceof Error ? e.message : 'Could not load entries.');
+        dates.forEach(d => fetchedDates.current.delete(d));
+        setError(e instanceof Error ? e.message : "Couldn't load.");
       }
     },
-    [cfg, tenantId, dateFor, monday],
+    [cfg, tenantId, anchors, past, future, weekStart],
   );
 
   useEffect(() => {
-    void loadRange(minK, maxK);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [minK, maxK, loadRange]);
+    void loadWindow();
+  }, [loadWindow]);
 
   useEffect(() => {
     if (refreshNonce > 0) {
       fetchedDates.current.clear();
-      void loadRange(minK, maxK, true);
+      reminderRange.current = null;
+      void loadWindow(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshNonce]);
@@ -204,188 +257,264 @@ export function Journal({
         (map[iso] ??= []).push(r);
       }
     }
+    for (const list of Object.values(map)) {
+      list.sort((a, b) => +new Date(a.remind_at) - +new Date(b.remind_at));
+    }
     return map;
   }, [reminders]);
 
-  const offsetForWeekday = useCallback(
+  // Sheet tops per column: k=0 at MIDDLE, others stacked by measured
+  // height (min-height estimate until measured).
+  const minSheetH = height * 0.2;
+  const topsFor = useCallback(
     (w: number) => {
-      const first = visibleCols === 3 ? w - 2 : w - 1;
-      return Math.min(Math.max(first, 0), 7 - visibleCols) * colW;
+      const tops: Record<string, number> = {};
+      let top = 0;
+      for (let k = 0; k <= future; k++) {
+        const iso = toISODate(addDays(anchors[w], k * 7));
+        tops[iso] = MIDDLE + top;
+        top += heights[iso] ?? minSheetH;
+      }
+      let negTop = 0;
+      for (let k = -1; k >= -past; k--) {
+        const iso = toISODate(addDays(anchors[w], k * 7));
+        negTop -= heights[iso] ?? minSheetH;
+        tops[iso] = MIDDLE + negTop;
+      }
+      return {tops, contentTop: MIDDLE + negTop, contentBottom: MIDDLE + top};
     },
-    [colW, visibleCols],
+    [anchors, past, future, heights, minSheetH],
   );
 
-  const scrollToWeekday = useCallback(
-    (w: number, animated = true) => {
-      hRef.current?.scrollTo({x: offsetForWeekday(w), animated});
-    },
-    [offsetForWeekday],
-  );
-
-  // Header control / external weekday changes drive the grid.
-  const lastWeekdayFromScroll = useRef(weekday);
-  useEffect(() => {
-    if (weekday !== lastWeekdayFromScroll.current) {
-      lastWeekdayFromScroll.current = weekday;
-      scrollToWeekday(weekday);
-    }
-  }, [weekday, scrollToWeekday]);
-
-  const scrollToRow = useCallback((k: number, animated = true) => {
-    const y = rowOffsets.current[k];
-    if (y != null) {
-      vRef.current?.scrollTo({y: Math.max(0, y - 8), animated});
-    }
+  const onSheetLayout = useCallback((iso: string, h: number) => {
+    setHeights(prev =>
+      Math.abs((prev[iso] ?? 0) - h) < 1 ? prev : {...prev, [iso]: h},
+    );
   }, []);
 
-  // Anchor on this week + today's column at first layout.
-  const anchor = useCallback(() => {
-    if (anchored.current) return;
-    if (rowOffsets.current[0] == null) return;
-    anchored.current = true;
-    scrollToWeekday(isoWeekday(today), false);
-    scrollToRow(0, false);
-  }, [scrollToRow, scrollToWeekday, today]);
+  // Initial scroll: k=0 top-aligned under the header margin.
+  useEffect(() => {
+    if (initialized.current) return;
+    initialized.current = true;
+    const t = setTimeout(() => {
+      vRef.current?.scrollTo({y: MIDDLE - HEADER_MARGIN, animated: false});
+    }, 50);
+    return () => clearTimeout(t);
+  }, []);
+
+  const onVScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (extendCooldown.current) return;
+    const {contentOffset, layoutMeasurement} = e.nativeEvent;
+    const {contentTop, contentBottom} = topsFor(weekdayRef.current);
+    if (contentOffset.y < contentTop + EDGE_PX) {
+      extendCooldown.current = true;
+      setPast(p => p + 8);
+      setTimeout(() => {
+        extendCooldown.current = false;
+      }, 400);
+    } else if (
+      contentOffset.y + layoutMeasurement.height >
+      contentBottom - EDGE_PX
+    ) {
+      extendCooldown.current = true;
+      setFuture(f => f + 8);
+      setTimeout(() => {
+        extendCooldown.current = false;
+      }, 400);
+    }
+  };
+
+  const commitSwipe = useCallback(
+    (dir: 1 | -1) => {
+      const prev = weekdayRef.current;
+      onWeekdayChange(((((prev - 1 + dir) % 7) + 7) % 7) + 1);
+      dragX.setValue(0);
+      animating.current = false;
+    },
+    [dragX, onWeekdayChange],
+  );
+
+  const animateDrag = useCallback(
+    (to: number, duration: number, onDone: () => void) => {
+      animating.current = true;
+      Animated.timing(dragX, {
+        toValue: to,
+        duration,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start(({finished}) => {
+        if (finished) onDone();
+        else animating.current = false;
+      });
+    },
+    [dragX],
+  );
+
+  const move = useCallback(
+    (delta: number) => {
+      const dir = (delta > 0 ? 1 : -1) as 1 | -1;
+      animateDrag(-dir * colW, 200, () => commitSwipe(dir));
+    },
+    [animateDrag, colW, commitSwipe],
+  );
+
+  const goToday = useCallback(() => {
+    onWeekdayChange(isoWeekday(new Date()));
+  }, [onWeekdayChange]);
 
   useEffect(() => {
-    if (goTodayNonce > 0) {
-      onWeekdayChange(isoWeekday(today));
-      scrollToWeekday(isoWeekday(today));
-      scrollToRow(0);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [goTodayNonce]);
+    onControls({move, goToday});
+    return () => onControls(null);
+  }, [move, goToday, onControls]);
 
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_e, g) =>
+          Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
+        onPanResponderGrant: () => {
+          dragX.stopAnimation();
+          animating.current = false;
+        },
+        onPanResponderMove: (_e, g) => {
+          dragX.setValue(g.dx);
+        },
+        onPanResponderRelease: (_e, g) => {
+          if (Math.abs(g.dx) > SWIPE_THRESHOLD) {
+            const dir = (g.dx < 0 ? 1 : -1) as 1 | -1;
+            animateDrag(-dir * colW, 180, () => commitSwipe(dir));
+          } else {
+            animateDrag(0, 200, () => {
+              animating.current = false;
+            });
+          }
+        },
+        onPanResponderTerminate: () => {
+          animateDrag(0, 200, () => {
+            animating.current = false;
+          });
+        },
+      }),
+    [dragX, colW, animateDrag, commitSwipe],
+  );
+
+  // Calendar jump: switch weekday, extend window to include the date,
+  // scroll the shared container to its sheet.
   useEffect(() => {
     if (!jump) return;
     const d = parseISODate(jump.iso);
     const w = isoWeekday(d);
-    const k = Math.round(daysBetween(monday, mondayOf(d)) / 7);
-    if (k < minK) setMinK(k);
-    if (k > maxK) setMaxK(k);
+    const k = Math.round(daysBetween(anchors[w], d) / 7);
+    if (k < 0) setPast(p => Math.max(p, -k + 2));
+    if (k > 0) setFuture(f => Math.max(f, k + 2));
     onWeekdayChange(w);
-    scrollToWeekday(w);
-    const t = setTimeout(() => scrollToRow(k), 400);
+    const t = setTimeout(() => {
+      const {tops} = topsFor(w);
+      const y = tops[jump.iso];
+      if (y != null) {
+        vRef.current?.scrollTo({y: Math.max(0, y - HEADER_MARGIN), animated: true});
+      }
+    }, 450);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jump]);
 
-  const onHScrollEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const first = Math.round(e.nativeEvent.contentOffset.x / colW);
-    const center = Math.min(
-      7,
-      Math.max(1, first + (visibleCols === 3 ? 2 : 1)),
-    );
-    lastWeekdayFromScroll.current = center;
-    if (center !== weekdayRef.current) onWeekdayChange(center);
-  };
-
-  const onVScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (loadingMore.current) return;
-    const {contentOffset, contentSize, layoutMeasurement} = e.nativeEvent;
-    if (contentOffset.y < 700) {
-      loadingMore.current = true;
-      setMinK(k => k - LOAD_WEEKS);
+  const jumpToReminderStart = useCallback(
+    (startIso: string) => {
+      const d = parseISODate(startIso);
+      const w = isoWeekday(d);
+      const k = Math.round(daysBetween(anchors[w], d) / 7);
+      if (k < 0) setPast(p => Math.max(p, -k + 2));
+      if (k > 0) setFuture(f => Math.max(f, k + 2));
+      onWeekdayChange(w);
       setTimeout(() => {
-        loadingMore.current = false;
-      }, 600);
-    } else if (
-      contentSize.height - contentOffset.y - layoutMeasurement.height <
-      900
-    ) {
-      loadingMore.current = true;
-      setMaxK(k => k + LOAD_WEEKS);
-      setTimeout(() => {
-        loadingMore.current = false;
-      }, 600);
-    }
-  };
-
-  const weeks: number[] = [];
-  for (let k = minK; k <= maxK; k++) weeks.push(k);
+        const {tops} = topsFor(w);
+        const y = tops[startIso];
+        if (y != null) {
+          vRef.current?.scrollTo({
+            y: Math.max(0, y - HEADER_MARGIN),
+            animated: true,
+          });
+        }
+      }, 450);
+    },
+    [anchors, onWeekdayChange, topsFor],
+  );
 
   return (
-    <View style={styles.root}>
+    <View style={styles.root} {...panResponder.panHandlers}>
       {error ? (
         <View style={styles.bannerWrap}>
-          <Banner
-            status="error"
-            title="Couldn't load entries."
-            description={error}
-          />
+          <Banner status="error" title="Couldn't load." description={error} />
         </View>
       ) : null}
       <ScrollView
-        ref={hRef}
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        snapToInterval={colW}
-        decelerationRate="fast"
-        onMomentumScrollEnd={onHScrollEnd}
-        style={styles.root}>
-        <ScrollView
-          ref={vRef}
-          style={{width: colW * 7}}
-          showsVerticalScrollIndicator={false}
-          maintainVisibleContentPosition={{minIndexForVisible: 0}}
-          scrollEventThrottle={16}
-          onScroll={onVScroll}>
-          {weeks.map(k => (
-            <View
-              key={k}
-              style={styles.weekRow}
-              onLayout={e => {
-                rowOffsets.current[k] = e.nativeEvent.layout.y;
-                if (k === 0) anchor();
-              }}>
-              {[1, 2, 3, 4, 5, 6, 7].map(w => {
-                const date = dateFor(w, k);
-                const iso = toISODate(date);
-                return (
-                  <View
-                    key={w}
-                    style={[
-                      styles.cell,
-                      {
-                        width: colW,
-                        minHeight: height * 0.2,
-                        borderLeftColor: tokens.color.border,
-                        borderTopColor: tokens.color.border,
-                        backgroundColor:
-                          k !== 0
-                            ? tokens.color.backgroundSurface
-                            : 'transparent',
-                      },
-                    ]}>
-                    <Sheet
-                      cfg={cfg}
-                      date={date}
-                      iso={iso}
-                      k={k}
-                      todayIso={todayIso}
-                      entry={entries[iso]}
-                      prompt={prompts[iso]}
-                      reminders={remindersByDate[iso] ?? []}
-                      onSaved={() => {
-                        fetchedDates.current.delete(todayIso);
-                        void loadRange(0, 0, true);
-                      }}
-                      onReminderJump={startIso => {
-                        const d = parseISODate(startIso);
-                        onWeekdayChange(isoWeekday(d));
-                        scrollToWeekday(isoWeekday(d));
-                        const kk = Math.round(
-                          daysBetween(monday, mondayOf(d)) / 7,
-                        );
-                        setTimeout(() => scrollToRow(kk), 400);
-                      }}
-                    />
-                  </View>
-                );
-              })}
-            </View>
-          ))}
-        </ScrollView>
+        ref={vRef}
+        style={styles.root}
+        showsVerticalScrollIndicator={false}
+        automaticallyAdjustKeyboardInsets
+        keyboardDismissMode="interactive"
+        scrollEventThrottle={16}
+        onScroll={onVScroll}>
+        <Animated.View
+          style={[
+            styles.strip,
+            {
+              width: colW * 7,
+              transform: [{translateX: Animated.add(baseOffset, dragX)}],
+            },
+          ]}>
+          {order.map(w => {
+            const {tops} = topsFor(w);
+            return (
+              <View key={w} style={[styles.column, {width: colW}]}>
+                <View
+                  style={[
+                    styles.inner,
+                    {borderLeftColor: tokens.color.border},
+                  ]}>
+                  {datesFor(w).map(({k, date, iso}, i) => (
+                    <View
+                      key={iso}
+                      onLayout={e =>
+                        onSheetLayout(iso, e.nativeEvent.layout.height)
+                      }
+                      style={[
+                        styles.sheet,
+                        {
+                          top: tops[iso],
+                          minHeight: minSheetH,
+                          borderTopColor: tokens.color.border,
+                          borderTopWidth: i > 0 ? 1 : 0,
+                          backgroundColor:
+                            k !== 0
+                              ? tokens.color.backgroundSurface
+                              : 'transparent',
+                        },
+                      ]}>
+                      <Sheet
+                        cfg={cfg}
+                        date={date}
+                        iso={iso}
+                        k={k}
+                        todayIso={todayIso}
+                        entry={entries[iso]}
+                        prompt={prompts[iso]}
+                        reminders={remindersByDate[iso] ?? []}
+                        onSaved={() => {
+                          fetchedDates.current.delete(todayIso);
+                          void loadWindow(true);
+                        }}
+                        onReminderJump={jumpToReminderStart}
+                      />
+                    </View>
+                  ))}
+                </View>
+              </View>
+            );
+          })}
+        </Animated.View>
       </ScrollView>
     </View>
   );
@@ -617,15 +746,24 @@ function Composer({cfg, onSaved}: {cfg: StoredConfig; onSaved: () => void}) {
 }
 
 const styles = StyleSheet.create({
-  root: {flex: 1},
+  root: {flex: 1, overflow: 'hidden'},
   bannerWrap: {padding: 16, paddingBottom: 0},
-  weekRow: {flexDirection: 'row', alignItems: 'stretch'},
-  cell: {
+  strip: {flexDirection: 'row', height: CONTAINER_HEIGHT},
+  column: {flexShrink: 0},
+  inner: {
+    width: '100%',
+    maxWidth: 680,
+    alignSelf: 'center',
+    height: CONTAINER_HEIGHT,
+    borderLeftWidth: 1,
+  },
+  sheet: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
     paddingHorizontal: 20,
     paddingTop: 20,
     paddingBottom: 28,
-    borderLeftWidth: 1,
-    borderTopWidth: 1,
   },
   muted: {opacity: 0.75},
   annoBody: {flex: 1},
