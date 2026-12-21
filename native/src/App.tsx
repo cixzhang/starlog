@@ -15,7 +15,7 @@ import {
 } from '@astryxdesign/react-native';
 import {isoWeekday} from './dates';
 import {Calendar, type WeekStart} from './Calendar';
-import {Journal, type JumpTarget} from './Journal';
+import {Journal, type JumpTarget, type WeekdayControls} from './Journal';
 import {Settings, type ThemeMode} from './Settings';
 import {SetupScreen} from './Setup';
 import {
@@ -60,7 +60,7 @@ function Shell({
   const [weekStart, setWeekStart] = useState<WeekStart>('mon');
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [weekday, setWeekday] = useState(() => isoWeekday(new Date()));
-  const [goTodayNonce, setGoTodayNonce] = useState(0);
+  const [weekdayCtl, setWeekdayCtl] = useState<WeekdayControls | null>(null);
 
   useEffect(() => {
     loadConfig()
@@ -143,7 +143,7 @@ function Shell({
                 label="Previous weekday"
                 variant="ghost"
                 size="sm"
-                onClick={() => setWeekday(w => (w === 1 ? 7 : w - 1))}
+                onClick={() => weekdayCtl?.move(-1)}
               />
               <Token
                 label={WEEKDAY_NAMES[weekday - 1].toUpperCase()}
@@ -152,14 +152,14 @@ function Shell({
                   weekday === isoWeekday(new Date()) ? 'orange' : 'gray'
                 }
                 description={`Back to ${WEEKDAY_NAMES[weekday - 1]}`}
-                onClick={() => setGoTodayNonce(n => n + 1)}
+                onClick={() => weekdayCtl?.goToday()}
               />
               <IconButton
                 icon="chevronRight"
                 label="Next weekday"
                 variant="ghost"
                 size="sm"
-                onClick={() => setWeekday(w => (w === 7 ? 1 : w + 1))}
+                onClick={() => weekdayCtl?.move(1)}
               />
             </HStack>
           ) : (
@@ -192,7 +192,10 @@ function Shell({
           </Text>
         </View>
       ) : config === null ? (
-        <ScrollView contentContainerStyle={styles.setupPage}>
+        <ScrollView
+          contentContainerStyle={styles.setupPage}
+          automaticallyAdjustKeyboardInsets
+          keyboardDismissMode="on-drag">
           <SetupScreen onDone={setConfig} />
         </ScrollView>
       ) : tenantError ? (
@@ -217,7 +220,8 @@ function Shell({
           refreshNonce={refreshNonce}
           weekday={weekday}
           onWeekdayChange={setWeekday}
-          goTodayNonce={goTodayNonce}
+          weekStart={weekStart === 'sun' ? 7 : 1}
+          onControls={setWeekdayCtl}
         />
       ) : (
         <Calendar
