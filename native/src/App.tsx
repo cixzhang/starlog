@@ -6,12 +6,14 @@ import * as SecureStore from 'expo-secure-store';
 import {
   AstryxAppRoot,
   Banner,
-  Button,
   HStack,
   Heading,
+  IconButton,
   Text,
+  Token,
   useAstryx,
 } from '@astryxdesign/react-native';
+import {isoWeekday} from './dates';
 import {Calendar, type WeekStart} from './Calendar';
 import {Journal, type JumpTarget} from './Journal';
 import {Settings, type ThemeMode} from './Settings';
@@ -23,6 +25,16 @@ import {
   type StoredConfig,
 } from './supabase';
 import {starlogTheme} from './theme';
+
+const WEEKDAY_NAMES = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+];
 
 const WEEK_START_KEY = 'starlog.prefs.weekStart';
 const MODE_KEY = 'starlog.prefs.mode';
@@ -47,6 +59,8 @@ function Shell({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [weekStart, setWeekStart] = useState<WeekStart>('mon');
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [weekday, setWeekday] = useState(() => isoWeekday(new Date()));
+  const [goTodayNonce, setGoTodayNonce] = useState(0);
 
   useEffect(() => {
     loadConfig()
@@ -122,20 +136,51 @@ function Shell({
             />
             <Heading level={1}>Starlog</Heading>
           </HStack>
+          {tab === 'journal' ? (
+            <HStack gap={1} vAlign="center">
+              <IconButton
+                icon="chevronLeft"
+                label="Previous weekday"
+                variant="ghost"
+                size="sm"
+                onClick={() => setWeekday(w => (w === 1 ? 7 : w - 1))}
+              />
+              <Token
+                label={WEEKDAY_NAMES[weekday - 1].toUpperCase()}
+                size="sm"
+                color={
+                  weekday === isoWeekday(new Date()) ? 'orange' : 'gray'
+                }
+                description={`Back to ${WEEKDAY_NAMES[weekday - 1]}`}
+                onClick={() => setGoTodayNonce(n => n + 1)}
+              />
+              <IconButton
+                icon="chevronRight"
+                label="Next weekday"
+                variant="ghost"
+                size="sm"
+                onClick={() => setWeekday(w => (w === 7 ? 1 : w + 1))}
+              />
+            </HStack>
+          ) : (
+            <View />
+          )}
           <HStack gap={1} vAlign="center">
-            <Button
-              label={tab === 'journal' ? 'Calendar' : 'Journal'}
+            <IconButton
+              icon={tab === 'journal' ? 'calendar' : 'notebookText'}
+              label={tab === 'journal' ? 'Open calendar' : 'Back to journal'}
               variant="ghost"
               size="sm"
-              onPress={() =>
+              onClick={() =>
                 setTab(t => (t === 'journal' ? 'calendar' : 'journal'))
               }
             />
-            <Button
+            <IconButton
+              icon="moreHorizontal"
               label="Settings"
               variant="ghost"
               size="sm"
-              onPress={() => setSettingsOpen(true)}
+              onClick={() => setSettingsOpen(true)}
             />
           </HStack>
         </View>
@@ -170,6 +215,9 @@ function Shell({
           tenantId={tenantId}
           jump={jump}
           refreshNonce={refreshNonce}
+          weekday={weekday}
+          onWeekdayChange={setWeekday}
+          goTodayNonce={goTodayNonce}
         />
       ) : (
         <Calendar
