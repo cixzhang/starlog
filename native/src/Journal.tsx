@@ -53,14 +53,21 @@ import {
   toISODate,
 } from './dates';
 import {Markdown} from './markdown';
+import {DecoView} from './decorations';
+import {ReminderRadar} from './ReminderRadar';
+import {SoundSnippets} from './SoundSnippets';
 import {
+  fetchDecorations,
   fetchEntriesByDates,
   fetchPromptsByDates,
   fetchReminders,
+  fetchScoresByEntryIds,
   saveTodaysEntry,
+  type JournalDecoration,
   type JournalEntry,
   type JournalPrompt,
   type JournalReminder,
+  type JournalScore,
   type StoredConfig,
 } from './supabase';
 
@@ -128,6 +135,42 @@ export function Journal({
   const [entries, setEntries] = useState<Record<string, JournalEntry>>({});
   const [prompts, setPrompts] = useState<Record<string, JournalPrompt>>({});
   const [reminders, setReminders] = useState<JournalReminder[]>([]);
+  const [decosByDate, setDecosByDate] = useState<
+    Record<string, JournalDecoration[]>
+  >({});
+  const [scoresByEntryId, setScoresByEntryId] = useState<
+    Record<string, JournalScore[]>
+  >({});
+  // Jump highlight flash (web: .sl-sheet-highlight, 1.6s ring, cleared
+  // at 1.7s). Applied synchronously in tap callbacks, never effects —
+  // except calendar jumps, which arrive as a prop after the tab switch.
+  const [highlight, setHighlight] = useState<{
+    date: string | null;
+    reminderId: string | null;
+    nonce: number;
+  } | null>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flashHighlight = useCallback(
+    (h: {date?: string; reminderId?: string}) => {
+      if (highlightTimer.current) clearTimeout(highlightTimer.current);
+      setHighlight({
+        date: h.date ?? null,
+        reminderId: h.reminderId ?? null,
+        nonce: Date.now(),
+      });
+      highlightTimer.current = setTimeout(() => setHighlight(null), 1700);
+    },
+    [],
+  );
+  // Radar geometry: viewed date + visible reminder dates, recomputed
+  // from scroll offset; state only changes when the values change.
+  const [viewedIso, setViewedIso] = useState<string | null>(null);
+  const [visibleReminderDates, setVisibleReminderDates] = useState<
+    Set<string>
+  >(new Set());
+  const [viewport, setViewport] = useState({width: 0, height: 0});
+  const scrollYRef = useRef(MIDDLE - HEADER_MARGIN);
+  const rowOffsets = useRef<Map<string, number>>(new Map());
   const [error, setError] = useState('');
   const [heights, setHeights] = useState<Record<string, number>>({});
   const fetchedDates = useRef<Set<string>>(new Set());
@@ -207,12 +250,15 @@ export function Journal({
         remFrom < reminderRange.current.from ||
         remTo > reminderRange.current.to;
       try {
-        const [es, ps, rs] = await Promise.all([
+        const [es, ps, ds, rs] = await Promise.all([
           dates.length
             ? fetchEntriesByDates(cfg, tenantId, dates)
             : Promise.resolve([]),
           dates.length
             ? fetchPromptsByDates(cfg, tenantId, dates)
+            : Promise.resolve([]),
+          dates.length
+            ? fetchDecorations(cfg, tenantId, dates)
             : Promise.resolve([]),
           needReminders
             ? fetchReminders(
@@ -227,6 +273,11 @@ export function Journal({
               )
             : Promise.resolve(null),
         ]);
+        const scs = await fetchScoresByEntryIds(
+          cfg,
+          tenantId,
+          es.map(e => e.id),
+        );
         dates.forEach(d => fetchedDates.current.add(d));
         if (es.length) {
           setEntries(prev => ({
@@ -239,6 +290,35 @@ export function Journal({
             ...prev,
             ...Object.fromEntries(ps.map(p => [p.prompt_date, p])),
           }));
+        }
+        if (ds.length || force) {
+          setDecosByDate(prev => {
+            const next = force ? {} : {...prev};
+            for (const d of ds) {
+              const key = d.entry_date ?? '';
+              if (!key) continue;
+              const list = [...(next[key] ?? [])];
+              const idx = list.findIndex(x => x.id === d.id);
+              if (idx >= 0) list[idx] = d;
+              else list.push(d);
+              list.sort((a, b) => a.z - b.z);
+              next[key] = list;
+            }
+            return next;
+          });
+        }
+        if (scs.length || force) {
+          setScoresByEntryId(prev => {
+            const next = force ? {} : {...prev};
+            for (const sc of scs) {
+              const list = [...(next[sc.entry_id] ?? [])];
+              const idx = list.findIndex(x => x.id === sc.id);
+              if (idx >= 0) list[idx] = sc;
+              else list.push(sc);
+              next[sc.entry_id] = list;
+            }
+            return next;
+          });
         }
         if (rs) {
           setReminders(rs);
@@ -327,7 +407,67 @@ export function Journal({
     return () => clearTimeout(t);
   }, []);
 
+  // Radar inputs from geometry: the date nearest the viewport center
+  // in the active column (dy reference), and reminder dates whose
+  // sheet is ≥10% visible (web: IntersectionObserver threshold 0.1).
+  const updateRadar = useCallback(
+    (scrollY: number) => {
+      if (viewport.height <= 0) return;
+      const centerY = scrollY + viewport.height / 2;
+      const active = topsFor(weekdayRef.current);
+      let bestIso: string | null = null;
+      let bestDist = Infinity;
+      for (const [iso, top] of Object.entries(active.tops)) {
+        const h = heights[iso] ?? minSheetH;
+        const dist = Math.abs(top + h / 2 - centerY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIso = iso;
+        }
+      }
+      setViewedIso(prev => (prev === bestIso ? prev : bestIso));
+
+      const visible = new Set<string>();
+      const seen = new Set<string>();
+      for (const r of reminders) {
+        const d = new Date(r.remind_at);
+        d.setHours(0, 0, 0, 0);
+        const iso = toISODate(d);
+        if (seen.has(iso)) continue;
+        seen.add(iso);
+        const w = isoWeekday(d);
+        // Column must intersect the viewport horizontally.
+        const colLeft = baseOffset + indexInOrder(w, weekdayRef.current) * colW;
+        if (colLeft + colW <= 0 || colLeft >= width) continue;
+        const {tops} = topsFor(w);
+        const top = tops[iso];
+        if (top == null) continue;
+        const h = heights[iso] ?? minSheetH;
+        const overlap =
+          Math.min(top + h, scrollY + viewport.height) -
+          Math.max(top, scrollY);
+        if (overlap >= h * 0.1) visible.add(iso);
+      }
+      setVisibleReminderDates(prev => {
+        if (
+          prev.size === visible.size &&
+          [...visible].every(v => prev.has(v))
+        ) {
+          return prev;
+        }
+        return visible;
+      });
+    },
+    [viewport, topsFor, heights, minSheetH, reminders, baseOffset, colW, width],
+  );
+
+  useEffect(() => {
+    updateRadar(scrollYRef.current);
+  }, [updateRadar, weekday]);
+
   const onVScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    scrollYRef.current = e.nativeEvent.contentOffset.y;
+    updateRadar(e.nativeEvent.contentOffset.y);
     if (extendCooldown.current) return;
     const {contentOffset, layoutMeasurement} = e.nativeEvent;
     const {contentTop, contentBottom} = topsFor(weekdayRef.current);
@@ -445,6 +585,7 @@ export function Journal({
   // scroll the shared container to its sheet.
   useEffect(() => {
     if (!jump) return;
+    flashHighlight({date: jump.iso});
     const d = parseISODate(jump.iso);
     const w = isoWeekday(d);
     const k = Math.round(daysBetween(anchors[w], d) / 7);
@@ -462,8 +603,12 @@ export function Journal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jump]);
 
+  // Radar planet / span-continuation tap: flash only the reminder
+  // row, switch weekday, scroll to the row (web scrollIntoView on
+  // [data-reminder-id], scroll-margin-top 80).
   const jumpToReminderStart = useCallback(
-    (startIso: string) => {
+    (startIso: string, reminderId: string) => {
+      flashHighlight({reminderId});
       const d = parseISODate(startIso);
       const w = isoWeekday(d);
       const k = Math.round(daysBetween(anchors[w], d) / 7);
@@ -474,18 +619,27 @@ export function Journal({
         const {tops} = topsFor(w);
         const y = tops[startIso];
         if (y != null) {
+          const rowY = rowOffsets.current.get(`${startIso}:${reminderId}`) ?? 0;
           vRef.current?.scrollTo({
-            y: Math.max(0, y - HEADER_MARGIN),
+            y: Math.max(0, y + rowY - HEADER_MARGIN),
             animated: true,
           });
         }
       }, 450);
     },
-    [anchors, switchWeekday, topsFor],
+    [anchors, switchWeekday, topsFor, flashHighlight],
   );
 
   return (
-    <View style={styles.root} {...panResponder.panHandlers}>
+    <View
+      style={styles.root}
+      {...panResponder.panHandlers}
+      onLayout={e =>
+        setViewport({
+          width: e.nativeEvent.layout.width,
+          height: e.nativeEvent.layout.height,
+        })
+      }>
       {error ? (
         <View style={styles.bannerWrap}>
           <Banner status="error" title="Couldn't load." description={error} />
@@ -552,6 +706,20 @@ export function Journal({
                         entry={entries[iso]}
                         prompt={prompts[iso]}
                         reminders={remindersByDate[iso] ?? []}
+                        decorations={decosByDate[iso] ?? []}
+                        scores={
+                          entries[iso]
+                            ? (scoresByEntryId[entries[iso].id] ?? [])
+                            : []
+                        }
+                        highlighted={highlight?.date === iso}
+                        highlightedReminderId={
+                          highlight?.reminderId ?? null
+                        }
+                        highlightNonce={highlight?.nonce ?? 0}
+                        onRowLayout={(reminderId, y) =>
+                          rowOffsets.current.set(`${iso}:${reminderId}`, y)
+                        }
                         onSaved={() => {
                           fetchedDates.current.delete(todayIso);
                           void loadWindow(true);
@@ -566,6 +734,15 @@ export function Journal({
           })}
         </Animated.View>
       </ScrollView>
+      <ReminderRadar
+        reminders={reminders}
+        currentWeekday={weekday}
+        viewedIso={viewedIso}
+        anchorDate={anchors[weekday]}
+        visibleDates={visibleReminderDates}
+        viewport={viewport}
+        onPlanetTap={jumpToReminderStart}
+      />
     </View>
   );
 }
@@ -579,6 +756,12 @@ function Sheet({
   entry,
   prompt,
   reminders,
+  decorations,
+  scores,
+  highlighted,
+  highlightedReminderId,
+  highlightNonce,
+  onRowLayout,
   onSaved,
   onReminderJump,
 }: {
@@ -590,17 +773,26 @@ function Sheet({
   entry?: JournalEntry;
   prompt?: JournalPrompt;
   reminders: JournalReminder[];
+  decorations: JournalDecoration[];
+  scores: JournalScore[];
+  highlighted: boolean;
+  highlightedReminderId: string | null;
+  highlightNonce: number;
+  onRowLayout: (reminderId: string, y: number) => void;
   onSaved: () => void;
-  onReminderJump: (startIso: string) => void;
+  onReminderJump: (startIso: string, reminderId: string) => void;
 }) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const annoY = useRef(0);
   const isToday = iso === todayIso;
   const label = relativeLabel(k);
   const muted = k !== 0;
 
   return (
     <VStack gap={2}>
-      <HStack gap={2} vAlign="center">
+      <View style={styles.highlightWrap}>
+        {highlighted ? <HighlightRing key={highlightNonce} /> : null}
+        <HStack gap={2} vAlign="center">
         <Heading level={2}>
           {`${formatShort(date)}${
             date.getFullYear() !== new Date().getFullYear()
@@ -615,7 +807,8 @@ function Sheet({
             {label.toUpperCase()}
           </Text>
         ) : null}
-      </HStack>
+        </HStack>
+      </View>
       {isToday && !entry ? (
         <Text type="body" color="secondary">
           {'Nothing here yet.\nAsk your agent to add an entry for today — or write one below.'}
@@ -627,7 +820,11 @@ function Sheet({
         </View>
       ) : null}
       {prompt || reminders.length > 0 ? (
-        <VStack gap={1}>
+        <View
+          onLayout={e => {
+            annoY.current = e.nativeEvent.layout.y;
+          }}>
+          <VStack gap={1}>
           {prompt ? (
             <HStack gap={2}>
               <Text type="label" color="secondary">
@@ -645,6 +842,9 @@ function Sheet({
               key={r.id}
               reminder={r}
               iso={iso}
+              highlighted={highlightedReminderId === r.id}
+              highlightNonce={highlightNonce}
+              onRowLayout={y => onRowLayout(r.id, 20 + annoY.current + y)}
               expanded={expandedId === r.id}
               onToggle={() =>
                 setExpandedId(expandedId === r.id ? null : r.id)
@@ -652,8 +852,13 @@ function Sheet({
               onJump={onReminderJump}
             />
           ))}
-        </VStack>
+          </VStack>
+        </View>
       ) : null}
+      {decorations.map(d => (
+        <DecoView key={d.id} d={d} />
+      ))}
+      <SoundSnippets scores={scores} />
       {isToday ? <Composer cfg={cfg} onSaved={onSaved} /> : null}
     </VStack>
   );
@@ -662,15 +867,21 @@ function Sheet({
 function ReminderLine({
   reminder: r,
   iso,
+  highlighted,
+  highlightNonce,
+  onRowLayout,
   expanded,
   onToggle,
   onJump,
 }: {
   reminder: JournalReminder;
   iso: string;
+  highlighted: boolean;
+  highlightNonce: number;
+  onRowLayout: (y: number) => void;
   expanded: boolean;
   onToggle: () => void;
-  onJump: (startIso: string) => void;
+  onJump: (startIso: string, reminderId: string) => void;
 }) {
   const {tokens} = useAstryx();
   const startD = new Date(r.remind_at);
@@ -692,25 +903,36 @@ function ReminderLine({
     const total = daysBetween(parseISODate(startIso), parseISODate(endIso)) + 1;
     const dayN = daysBetween(parseISODate(startIso), parseISODate(iso)) + 1;
     return (
-      <Pressable onPress={() => onJump(startIso)} accessibilityRole="button">
-        <HStack gap={2}>
-          <Text type="label" color="secondary">
-            →
-          </Text>
-          <View style={[styles.annoBody, styles.continuation]}>
-            <Text type="body" color="secondary">
-              {`${r.title} · day ${dayN} of ${total}`}
+      <View
+        style={styles.highlightWrap}
+        onLayout={e => onRowLayout(e.nativeEvent.layout.y)}>
+        {highlighted ? <HighlightRing key={highlightNonce} /> : null}
+        <Pressable
+          onPress={() => onJump(startIso, r.id)}
+          accessibilityRole="button">
+          <HStack gap={2}>
+            <Text type="label" color="secondary">
+              →
             </Text>
-          </View>
-        </HStack>
-      </Pressable>
+            <View style={[styles.annoBody, styles.continuation]}>
+              <Text type="body" color="secondary">
+                {`${r.title} · day ${dayN} of ${total}`}
+              </Text>
+            </View>
+          </HStack>
+        </Pressable>
+      </View>
     );
   }
 
   return (
-    <Pressable
-      onPress={r.detail ? onToggle : undefined}
-      accessibilityRole={r.detail ? 'button' : undefined}>
+    <View
+      style={styles.highlightWrap}
+      onLayout={e => onRowLayout(e.nativeEvent.layout.y)}>
+      {highlighted ? <HighlightRing key={highlightNonce} /> : null}
+      <Pressable
+        onPress={r.detail ? onToggle : undefined}
+        accessibilityRole={r.detail ? 'button' : undefined}>
       <HStack gap={2}>
         {r.importance === 'high' ? (
           <View
@@ -740,8 +962,47 @@ function ReminderLine({
             </Text>
           ) : null}
         </View>
-      </HStack>
-    </Pressable>
+        </HStack>
+      </Pressable>
+    </View>
+  );
+}
+
+/**
+ * Jump highlight flash: 3px accent outline ring offset 5px outside the
+ * item, 1.6s ease-out (transparent → accent 20–60% → transparent),
+ * mirroring .sl-sheet-highlight / sl-flash-outline on web.
+ */
+function HighlightRing() {
+  const {tokens} = useAstryx();
+  const opacity = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const anim = Animated.sequence([
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 320,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: true,
+      }),
+      Animated.delay(640),
+      Animated.timing(opacity, {
+        toValue: 0,
+        duration: 640,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: true,
+      }),
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [opacity]);
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.highlightRing,
+        {borderColor: tokens.color.accent, opacity},
+      ]}
+    />
   );
 }
 
@@ -824,4 +1085,15 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   continuation: {opacity: 0.75},
+  highlightWrap: {position: 'relative'},
+  highlightRing: {
+    position: 'absolute',
+    top: -5,
+    left: -5,
+    right: -5,
+    bottom: -5,
+    borderWidth: 3,
+    borderRadius: 10,
+    zIndex: 1,
+  },
 });

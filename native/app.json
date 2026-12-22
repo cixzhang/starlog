@@ -19,7 +19,8 @@
     },
     "plugins": [
       "@astryxdesign/react-native-expo",
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-audio"
     ]
   }
 }
