@@ -80,9 +80,9 @@ export interface JumpTarget {
   nonce: number;
 }
 
-/** Carousel column order: the given weekday is always at index 3. */
-function orderFor(w: number): number[] {
-  return Array.from({length: 7}, (_, i) => ((((w - 3 - 1 + i) % 7) + 7) % 7) + 1);
+/** Strip index of weekday w when `current` is centered (index 3). */
+function indexInOrder(w: number, current: number): number {
+  return (((w - current + 3) % 7) + 7) % 7;
 }
 
 function relativeLabel(k: number): string | null {
@@ -140,6 +140,32 @@ export function Journal({
 
   const dragX = useRef(new Animated.Value(0)).current;
   const animating = useRef(false);
+  // Columns are pre-rendered once in fixed weekday order and never
+  // reordered in the tree; only their translateX values change. Commit
+  // updates every position + the drag reset synchronously, so there is
+  // no mismatched frame (the flicker when reorder went through React
+  // state while the transform reset was immediate). Only the edge
+  // column jumps (off-screen); the rest shift exactly compensating the
+  // drag reset.
+  const colX = useRef<Record<number, Animated.Value>>({});
+  const colWRef = useRef(colW);
+  colWRef.current = colW;
+  const placeColumns = useCallback((current: number, w: number) => {
+    for (let wd = 1; wd <= 7; wd++) {
+      if (!colX.current[wd]) {
+        colX.current[wd] = new Animated.Value(indexInOrder(wd, current) * w);
+      } else {
+        colX.current[wd].setValue(indexInOrder(wd, current) * w);
+      }
+    }
+  }, []);
+  // Initialize + re-place on fold/unfold (colW change).
+  if (Object.keys(colX.current).length === 0) {
+    placeColumns(weekday, colW);
+  }
+  useEffect(() => {
+    placeColumns(weekdayRef.current, colW);
+  }, [colW, placeColumns]);
 
   // Anchors: each weekday's date in the current week (per week start).
   const anchors = useMemo(() => {
@@ -151,7 +177,6 @@ export function Journal({
     return arr;
   }, [now, weekStart]);
 
-  const order = useMemo(() => orderFor(weekday), [weekday]);
 
   const datesFor = useCallback(
     (w: number) => {
@@ -327,11 +352,27 @@ export function Journal({
   const commitSwipe = useCallback(
     (dir: 1 | -1) => {
       const prev = weekdayRef.current;
-      onWeekdayChange(((((prev - 1 + dir) % 7) + 7) % 7) + 1);
+      const next = ((((prev - 1 + dir) % 7) + 7) % 7) + 1;
+      // Atomic: positions + drag reset in the same synchronous step.
+      placeColumns(next, colWRef.current);
       dragX.setValue(0);
+      weekdayRef.current = next;
+      onWeekdayChange(next);
       animating.current = false;
     },
-    [dragX, onWeekdayChange],
+    [dragX, onWeekdayChange, placeColumns],
+  );
+
+  // Instant weekday switch (goToday, jumps): reposition columns with
+  // no strip animation, like the web reorder.
+  const switchWeekday = useCallback(
+    (w: number) => {
+      placeColumns(w, colWRef.current);
+      dragX.setValue(0);
+      weekdayRef.current = w;
+      onWeekdayChange(w);
+    },
+    [dragX, onWeekdayChange, placeColumns],
   );
 
   const animateDrag = useCallback(
@@ -359,8 +400,9 @@ export function Journal({
   );
 
   const goToday = useCallback(() => {
-    onWeekdayChange(isoWeekday(new Date()));
-  }, [onWeekdayChange]);
+    switchWeekday(isoWeekday(new Date()));
+    vRef.current?.scrollTo({y: MIDDLE - HEADER_MARGIN, animated: true});
+  }, [switchWeekday]);
 
   useEffect(() => {
     onControls({move, goToday});
@@ -408,7 +450,7 @@ export function Journal({
     const k = Math.round(daysBetween(anchors[w], d) / 7);
     if (k < 0) setPast(p => Math.max(p, -k + 2));
     if (k > 0) setFuture(f => Math.max(f, k + 2));
-    onWeekdayChange(w);
+    switchWeekday(w);
     const t = setTimeout(() => {
       const {tops} = topsFor(w);
       const y = tops[jump.iso];
@@ -427,7 +469,7 @@ export function Journal({
       const k = Math.round(daysBetween(anchors[w], d) / 7);
       if (k < 0) setPast(p => Math.max(p, -k + 2));
       if (k > 0) setFuture(f => Math.max(f, k + 2));
-      onWeekdayChange(w);
+      switchWeekday(w);
       setTimeout(() => {
         const {tops} = topsFor(w);
         const y = tops[startIso];
@@ -439,7 +481,7 @@ export function Journal({
         }
       }, 450);
     },
-    [anchors, onWeekdayChange, topsFor],
+    [anchors, switchWeekday, topsFor],
   );
 
   return (
@@ -465,10 +507,18 @@ export function Journal({
               transform: [{translateX: Animated.add(baseOffset, dragX)}],
             },
           ]}>
-          {order.map(w => {
+          {[1, 2, 3, 4, 5, 6, 7].map(w => {
             const {tops} = topsFor(w);
             return (
-              <View key={w} style={[styles.column, {width: colW}]}>
+              <Animated.View
+                key={w}
+                style={[
+                  styles.column,
+                  {
+                    width: colW,
+                    transform: [{translateX: colX.current[w]}],
+                  },
+                ]}>
                 <View
                   style={[
                     styles.inner,
@@ -511,7 +561,7 @@ export function Journal({
                     </View>
                   ))}
                 </View>
-              </View>
+              </Animated.View>
             );
           })}
         </Animated.View>
@@ -749,7 +799,7 @@ const styles = StyleSheet.create({
   root: {flex: 1, overflow: 'hidden'},
   bannerWrap: {padding: 16, paddingBottom: 0},
   strip: {flexDirection: 'row', height: CONTAINER_HEIGHT},
-  column: {flexShrink: 0},
+  column: {position: 'absolute', top: 0, bottom: 0, left: 0},
   inner: {
     width: '100%',
     maxWidth: 680,
