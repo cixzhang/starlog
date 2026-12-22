@@ -283,3 +283,67 @@ export async function fetchReminders(
   }
   throw error;
 }
+
+export interface JournalDecoration {
+  id: string;
+  entry_date: string | null;
+  kind: 'sketch' | 'doodle' | 'sticker';
+  svg: string;
+  z: number;
+  /** UI hints only: {width, align, rotation, color}. The PWA's fetch
+   *  omits meta from its select, so DecoView never sees it on web;
+   *  native selects it so the hints actually apply. */
+  meta: {
+    width?: number;
+    align?: 'left' | 'center' | 'right';
+    rotation?: number;
+    color?: string;
+  } | null;
+}
+
+export interface JournalScore {
+  id: string;
+  entry_id: string;
+  decoration_id: string | null;
+  title: string | null;
+  score: {
+    voice?: string;
+    room?: number;
+    notes: Array<{n: number; t: number; d: number; v: number}>;
+  };
+  created_at: string;
+}
+
+/** Decorations owned by any of the given dates, ordered by z. */
+export async function fetchDecorations(
+  cfg: StoredConfig,
+  tid: string,
+  dates: string[],
+): Promise<JournalDecoration[]> {
+  if (dates.length === 0) return [];
+  const {data, error} = await supabase(cfg)
+    .from('decorations')
+    .select('id,entry_date,kind,svg,z,meta')
+    .eq('tenant_id', tid)
+    .in('entry_date', dates)
+    .order('z');
+  if (error) throw error;
+  return (data ?? []) as unknown as JournalDecoration[];
+}
+
+/** Sound scores for the given entry ids, oldest first. */
+export async function fetchScoresByEntryIds(
+  cfg: StoredConfig,
+  tid: string,
+  entryIds: string[],
+): Promise<JournalScore[]> {
+  if (entryIds.length === 0) return [];
+  const {data, error} = await supabase(cfg)
+    .from('scores')
+    .select('id,entry_id,decoration_id,title,score,created_at')
+    .eq('tenant_id', tid)
+    .in('entry_id', entryIds)
+    .order('created_at');
+  if (error) throw error;
+  return (data ?? []) as unknown as JournalScore[];
+}
