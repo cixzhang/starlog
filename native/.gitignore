@@ -1,8 +1,11 @@
 node_modules/
-ios/
+# Bare React Native: ios/ is committed and hand-owned. Only build
+# products and pods stay out.
+ios/Pods/
+ios/build/
+ios/*.xcworkspace
+ios/Podfile.lock
 android/
-.astryx/
-.expo/
 dist/
 *.log
 .DS_Store

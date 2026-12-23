@@ -1,0 +1,52 @@
+# Resolve react_native_pods.rb with node to allow for hoisting
+require Pod::Executable.execute_command('node', ['-p',
+  'require.resolve(
+    "react-native/scripts/react_native_pods.rb",
+    {paths: [process.argv[1]]},
+  )', __dir__]).strip
+
+require File.join(File.dirname(`node --print "require.resolve('@astryxdesign/react-native/package.json')"`), 'platform', 'scripts', 'podfile', 'astryx_platform') # @astryxdesign/react-native capabilities
+platform :ios, min_ios_version_supported
+prepare_react_native_project!
+
+linkage = ENV['USE_FRAMEWORKS']
+if linkage != nil
+  Pod::UI.puts "Configuring Pod with #{linkage}ally linked Frameworks".green
+  use_frameworks! :linkage => linkage.to_sym
+end
+
+target 'Starlog' do
+  config = use_native_modules!
+  astryx_react_native_core(prebuilt: false) # @astryxdesign/react-native capabilities
+  astryx_capabilities(%w[]) # @astryxdesign/react-native capabilities
+
+  # The platform pod's XCTest target, only when asked (ASTRYX_POD_TESTS=1: its ios-unit-tests script). Autolinking
+  # declares the pod already (by this path); this adds its test spec to the same declaration.
+  if ENV['ASTRYX_POD_TESTS'] == '1'
+    pod 'AstryxPlatform', :path => '../node_modules/@astryxdesign/react-native', :testspecs => ['Tests', 'HostedTests']
+    # CocoaPods writes the hosted tests' app host Info.plist on every install, without a scene or a photo library
+    # purpose string (an iOS 27 SDK host aborts at launch; a PhotoKit read without the string kills it). Every XCTest
+    # pod install adds both (platform/scripts/ios-test-host-scene.sh), so no run depends on calling the script after it.
+    post_integrate do |_installer|
+      script = File.join(__dir__, '../node_modules/@astryxdesign/react-native', 'platform', 'scripts', 'ios-test-host-scene.sh')
+      if File.exist?(script)
+        system('bash', script, __dir__) || raise('ios-test-host-scene.sh failed')
+      end
+    end
+  end
+
+  use_react_native!(
+    :path => config[:reactNativePath],
+    # An absolute path to your application root.
+    :app_path => "#{Pod::Config.instance.installation_root}/.."
+  )
+
+  post_install do |installer|
+    react_native_post_install(
+      installer,
+      config[:reactNativePath],
+      :mac_catalyst_enabled => false,
+      # :ccache_enabled => true
+    )
+  end
+end

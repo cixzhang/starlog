@@ -12,11 +12,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Animated, Easing, Pressable, StyleSheet, Text as RNText, View} from 'react-native';
 import {useAstryx} from '@astryxdesign/react-native';
-import {
-  createAudioPlayer,
-  setAudioModeAsync,
-  type AudioPlayer,
-} from 'expo-audio';
+import {ScoreAudio} from './native';
 import {scoreDurationMs, scoreWavUri} from './feltPiano';
 import type {JournalScore} from './supabase';
 
@@ -26,11 +22,8 @@ function formatDuration(ms: number | null | undefined): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-let audioModeSet = false;
-
 function ScorePlayer({score}: {score: JournalScore}) {
   const {tokens} = useAstryx();
-  const playerRef = useRef<AudioPlayer | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [playing, setPlaying] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -38,13 +31,7 @@ function ScorePlayer({score}: {score: JournalScore}) {
   const stop = () => {
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = null;
-    try {
-      playerRef.current?.pause();
-      playerRef.current?.remove();
-    } catch {
-      /* already removed */
-    }
-    playerRef.current = null;
+    void ScoreAudio.stop().catch(() => {});
     setPlaying(false);
   };
 
@@ -58,15 +45,9 @@ function ScorePlayer({score}: {score: JournalScore}) {
     if (busy) return;
     setBusy(true);
     try {
-      if (!audioModeSet) {
-        audioModeSet = true;
-        await setAudioModeAsync({playsInSilentMode: true});
-      }
       const uri = await scoreWavUri(score.score);
       if (!uri) return;
-      const player = createAudioPlayer(uri);
-      playerRef.current = player;
-      player.play();
+      await ScoreAudio.play(uri);
       setPlaying(true);
       // Web resolves done on a timer at endTime + 200ms; mirror that.
       const endMs = scoreDurationMs(score.score) + 1400;

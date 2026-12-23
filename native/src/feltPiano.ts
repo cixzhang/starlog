@@ -4,7 +4,7 @@
 // n = MIDI note, t = start seconds, d = duration seconds, v = velocity.
 //
 // Native has no Web Audio, so the same signal chain is rendered to a
-// stereo WAV in JS and played with expo-audio:
+// stereo WAV in JS and played by the StarlogNative audio module:
 // - partials (felt: sine 1 / sine 0.18 / triangle 0.06, detune
 //   -2/+1.4/+2.8 cents; non-felt: triangle 0.76 / sine 0.24 / sine 0.1)
 // - per-note lowpass sweeping exponentially (felt 1650→620Hz,
@@ -18,7 +18,7 @@
 //   (0.08 + room*0.25); impulse is stereo decaying noise, 2.45s,
 //   decay 2.9 — convolved via FFT (exact convolution, not Schroeder)
 // Noise uses a seeded PRNG so renders are deterministic and cacheable.
-import {File, Paths} from 'expo-file-system';
+import {AstryxFiles} from '@astryxdesign/react-native/storage';
 
 export interface ScoreNote {
   n: number;
@@ -328,11 +328,27 @@ function scoreHash(score: ScoreData): string {
  * Render (or reuse the cached render of) a score as a WAV in the cache
  * directory. Returns the file URI, or null for an empty score.
  */
+declare const btoa: (data: string) => string;
+
+function base64(bytes: Uint8Array): string {
+  let bin = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
+}
+
 export async function scoreWavUri(score: ScoreData): Promise<string | null> {
-  const file = new File(Paths.cache, `starlog-score-${scoreHash(score)}.wav`);
-  if (file.exists) return file.uri;
+  const name = `starlog-score-${scoreHash(score)}.wav`;
+  const existing = await AstryxFiles.read(name, {encoding: 'base64'});
+  if (existing.ok && existing.data && existing.uri) return existing.uri;
   const rendered = renderScore(score);
   if (!rendered) return null;
-  await file.write(encodeWav(rendered.left, rendered.right));
-  return file.uri;
+  const written = await AstryxFiles.write(
+    name,
+    base64(encodeWav(rendered.left, rendered.right)),
+    {encoding: 'base64'},
+  );
+  return written.ok ? written.uri : null;
 }

@@ -70,6 +70,7 @@ import {
   type JournalScore,
   type StoredConfig,
 } from './supabase';
+import {reloadWidgets} from './native';
 
 const CONTAINER_HEIGHT = 30000;
 const MIDDLE = CONTAINER_HEIGHT / 2;
@@ -723,6 +724,7 @@ export function Journal({
                         onSaved={() => {
                           fetchedDates.current.delete(todayIso);
                           void loadWindow(true);
+                          reloadWidgets();
                         }}
                         onReminderJump={jumpToReminderStart}
                       />

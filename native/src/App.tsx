@@ -1,8 +1,8 @@
 // Starlog native shell, matching the PWA: setup gate, header with
 // mark + calendar/journal toggle + settings, themed page background.
 import React, {useCallback, useEffect, useState} from 'react';
-import {AppState, Image, ScrollView, StyleSheet, View} from 'react-native';
-import * as SecureStore from 'expo-secure-store';
+import {AppState, Image, Linking, ScrollView, StyleSheet, View} from 'react-native';
+import {SecureStore, reloadWidgets} from './native';
 import {
   AstryxAppRoot,
   Banner,
@@ -13,7 +13,9 @@ import {
   Token,
   useAstryx,
 } from '@astryxdesign/react-native';
-import {isoWeekday} from './dates';
+import {isoWeekday, toISODate} from './dates';
+
+const isoToday = () => toISODate(new Date());
 import {Calendar, type WeekStart} from './Calendar';
 import {Journal, type JumpTarget, type WeekdayControls} from './Journal';
 import {Settings, type ThemeMode} from './Settings';
@@ -88,11 +90,28 @@ function Shell({
       );
   }, [config]);
 
-  // Refetch on every foreground, like the PWA.
+  // Refetch on every foreground, like the PWA; keep the widget fresh too.
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => {
-      if (state === 'active') setRefreshNonce(n => n + 1);
+      if (state === 'active') {
+        setRefreshNonce(n => n + 1);
+        reloadWidgets();
+      }
     });
+    return () => sub.remove();
+  }, []);
+
+  // Widget deep link: starlog://today opens the journal on today.
+  useEffect(() => {
+    const open = (url: string | null | undefined) => {
+      if (url && url.startsWith('starlog://today')) {
+        setTab('journal');
+        setWeekday(isoWeekday(new Date()));
+        setJump({iso: isoToday(), nonce: Date.now()});
+      }
+    };
+    Linking.getInitialURL().then(open).catch(() => {});
+    const sub = Linking.addEventListener('url', e => open(e.url));
     return () => sub.remove();
   }, []);
 
