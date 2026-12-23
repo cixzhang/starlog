@@ -1,9 +1,9 @@
 // No keys in the shipped app. Supabase URL + anon key are entered on the
 // first-launch setup screen and stored only on this device (iOS Keychain
-// via expo-secure-store). Nothing is hardcoded, nothing comes from env,
+// via the StarlogNative Keychain module). Nothing is hardcoded,
 // and this repo is public. The anon key is publishable/RLS-gated; the
 // service_role key must NEVER be entered here.
-import * as SecureStore from 'expo-secure-store';
+import {SecureStore, publishSharedConfig, clearSharedConfig} from './native';
 import {createClient, type SupabaseClient} from '@supabase/supabase-js';
 
 const URL_KEY = 'starlog.supabase.url';
@@ -17,17 +17,23 @@ export async function loadConfig(): Promise<StoredConfig | null> {
     SecureStore.getItemAsync(ANON_KEY),
   ]);
   if (!url || !anonKey) return null;
+  // Keep the widget's app-group copy current on every launch.
+  publishSharedConfig(url, anonKey);
   return {url, anonKey};
 }
 
 export async function saveConfig(cfg: StoredConfig): Promise<void> {
-  await SecureStore.setItemAsync(URL_KEY, cfg.url.replace(/\/+$/, ''));
-  await SecureStore.setItemAsync(ANON_KEY, cfg.anonKey.trim());
+  const url = cfg.url.replace(/\/+$/, '');
+  const anonKey = cfg.anonKey.trim();
+  await SecureStore.setItemAsync(URL_KEY, url);
+  await SecureStore.setItemAsync(ANON_KEY, anonKey);
+  publishSharedConfig(url, anonKey);
 }
 
 export async function clearConfig(): Promise<void> {
   await SecureStore.deleteItemAsync(URL_KEY);
   await SecureStore.deleteItemAsync(ANON_KEY);
+  clearSharedConfig();
   client = null;
   tenantIdCache = null;
 }

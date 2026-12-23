@@ -35,16 +35,18 @@ jobs:
       - run: xcodebuild -version && xcodebuild -showsdks | grep iphoneos
       - run: npm ci
       - run: npm run typecheck
-      - name: Generate Astryx shell
-        run: npx expo prebuild --platform ios --no-install
+      # Bare React Native: ios/ is committed and hand-owned (app +
+      # StarlogWidget extension). No prebuild/generation step.
       - name: Pod install
         working-directory: native/ios
         run: pod install
       - name: Build (unsigned, simulator)
         run: |
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
           xcodebuild \
-            -workspace ios/Starlog.xcworkspace \
-            -scheme Starlog \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
@@ -81,8 +83,8 @@ jobs:
       - run: xcodebuild -version && xcodebuild -showsdks | grep iphoneos
       - run: npm ci
       - run: npm run typecheck
-      - name: Generate Astryx shell
-        run: npx expo prebuild --platform ios --no-install
+      # Bare React Native: ios/ is committed and hand-owned (app +
+      # StarlogWidget extension). No prebuild/generation step.
       - name: Pod install
         working-directory: native/ios
         run: pod install
@@ -98,13 +100,20 @@ jobs:
       # profile (no device needed) via the ASC API key.
       - name: Archive (unsigned; signed at export)
         run: |
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          # Monotonic build number (app + widget must match; the build
+          # setting applies to every target). Offset clears the Expo-era
+          # build numbers already on TestFlight.
+          BUILD_NUMBER=$((100 + GITHUB_RUN_NUMBER))
           xcodebuild \
-            -workspace ios/Starlog.xcworkspace \
-            -scheme Starlog \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath build/Starlog.xcarchive \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             archive

@@ -1,6 +1,6 @@
 // First-launch setup, matching the PWA: logo, paste the setup link,
 // manual fallback, one clear Connect. Keys are stored only on this
-// device (iOS Keychain via expo-secure-store).
+// device (iOS Keychain via the StarlogNative Keychain module).
 import React, {useState} from 'react';
 import {Image, StyleSheet, View} from 'react-native';
 import {
@@ -43,7 +43,7 @@ function parseSetupLink(text: string): StoredConfig | null {
 }
 
 // First-launch setup. Keys are stored only on this device (iOS Keychain
-// via expo-secure-store) — never in the shipped app or this public repo.
+// via the StarlogNative Keychain module) — never in the shipped app or this public repo.
 export function SetupScreen({onDone}: {onDone: (cfg: StoredConfig) => void}) {
   const [link, setLink] = useState('');
   const [url, setUrl] = useState('');
