@@ -138,6 +138,28 @@ jobs:
             -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+      # The widget reads config from the app group. Archive is
+      # unsigned and export re-signs, so verify the entitlement
+      # actually landed in both signed binaries — a stripped
+      # entitlement otherwise ships silently and the widget sits
+      # unconfigured forever (2026-12-23 device report).
+      - name: Verify app-group entitlement in IPA
+        run: |
+          IPA=$(ls build/export/*.ipa | head -1)
+          rm -rf build/ipa-check && mkdir -p build/ipa-check
+          unzip -q "$IPA" -d build/ipa-check
+          APP=$(ls -d build/ipa-check/Payload/*.app | head -1)
+          fail=0
+          for BIN in "$APP" "$APP"/PlugIns/*.appex; do
+            echo "== $BIN"
+            ENT=$(codesign -d --entitlements :- "$BIN" 2>/dev/null || true)
+            echo "$ENT" | grep -A2 application-groups || true
+            if ! echo "$ENT" | grep -q "group.com.cixzhang.starlog"; then
+              echo "::error::App-group entitlement missing in $BIN — check App Groups capability + group assignment for both App IDs in the developer portal."
+              fail=1
+            fi
+          done
+          exit $fail
       - name: Upload to TestFlight
         run: |
           IPA=$(ls build/export/*.ipa | head -1)

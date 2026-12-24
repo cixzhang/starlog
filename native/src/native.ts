@@ -24,6 +24,23 @@ interface StarlogNativeModule {
   ): Promise<void>;
   clearSharedConfig(): Promise<void>;
   reloadWidgets(): Promise<void>;
+  sharedConfigStatus(): Promise<SharedConfigStatus>;
+}
+
+/** App-group diagnostics from StarlogNative (Settings > Widget). */
+export interface SharedConfigStatus {
+  appGroup: string;
+  /** False when the app-group entitlement didn't survive signing. */
+  containerAccessible: boolean;
+  hasConfig: boolean;
+  hasTenant: boolean;
+  configHost: string | null;
+}
+
+export interface WidgetPublishResult {
+  ok: boolean;
+  at: string;
+  error: string | null;
 }
 
 const native = NativeModules.StarlogNative as
@@ -50,18 +67,64 @@ export const ScoreAudio = {
   stop: () => requireNative().stopAudio(),
 };
 
-/** Publish config to the app group for the widget; best-effort. */
-export function publishSharedConfig(url: string, anonKey: string): void {
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
-  native?.setSharedConfig(url, anonKey, timezone).catch(() => {});
-  native?.reloadWidgets().catch(() => {});
+let lastPublish: WidgetPublishResult | null = null;
+
+export function lastWidgetPublish(): WidgetPublishResult | null {
+  return lastPublish;
 }
 
-export function clearSharedConfig(): void {
-  native?.clearSharedConfig().catch(() => {});
-  native?.reloadWidgets().catch(() => {});
+/**
+ * Publish config to the app group for the widget, then reload widget
+ * timelines — awaited in that order, so a reload never races the write
+ * and reads back an unconfigured suite. Failures are recorded for
+ * Settings > Widget instead of swallowed: a missing app-group
+ * entitlement (stripped at signing) must be visible, not a dead end.
+ */
+export async function publishSharedConfig(
+  url: string,
+  anonKey: string,
+): Promise<WidgetPublishResult> {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+  try {
+    await requireNative().setSharedConfig(url, anonKey, timezone);
+    await requireNative().reloadWidgets();
+    lastPublish = {ok: true, at: new Date().toISOString(), error: null};
+  } catch (e) {
+    lastPublish = {
+      ok: false,
+      at: new Date().toISOString(),
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
+  return lastPublish;
+}
+
+export async function clearSharedConfig(): Promise<void> {
+  try {
+    await requireNative().clearSharedConfig();
+    await requireNative().reloadWidgets();
+  } catch {
+    // Disconnect proceeds regardless; Settings status will show it.
+  }
 }
 
 export function reloadWidgets(): void {
   native?.reloadWidgets().catch(() => {});
+}
+
+export async function widgetStatus(): Promise<{
+  status: SharedConfigStatus | null;
+  lastPublish: WidgetPublishResult | null;
+  error: string | null;
+}> {
+  try {
+    const status = await requireNative().sharedConfigStatus();
+    return {status, lastPublish, error: null};
+  } catch (e) {
+    return {
+      status: null,
+      lastPublish,
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
 }
