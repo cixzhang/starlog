@@ -43,6 +43,7 @@ import {
   TextArea,
   VStack,
   useAstryx,
+  useInsets,
 } from '@astryxdesign/react-native';
 import {
   addDays,
@@ -123,8 +124,12 @@ export function Journal({
   weekStart,
   onControls,
 }: JournalProps) {
-  const {width, height} = useWindowDimensions();
+  const {width: windowWidth, height} = useWindowDimensions();
   const {tokens} = useAstryx();
+  const insets = useInsets();
+  // App root pads horizontal safe-area insets (Duo right-edge chrome);
+  // columns size to the padded width, not the window.
+  const width = windowWidth - insets.left - insets.right;
   const isWide = width >= 768;
   const colW = isWide ? width / 3 : width;
   const baseOffset = isWide ? -2 * colW : -3 * colW;

@@ -70,7 +70,7 @@ struct PlanetWidgetView: View {
     Group {
       switch family {
       case .accessoryCircular:
-        PlanetView(lit: entry.lit, phase: entry.phase, showStars: false)
+        PlanetView(lit: entry.lit, phase: entry.phase, showStars: false, fill: true)
       case .accessoryRectangular:
         rectangular
       case .systemSmall:
@@ -91,49 +91,115 @@ struct PlanetWidgetView: View {
   }
 
   private var stateLabel: String {
-    if !entry.data.configured { return "Open Starlog to set up" }
+    if !entry.data.configured { return "Open Starlog" }
     return entry.data.enteredToday ? "Logged today" : "No entry yet"
   }
 
-  // Mock proportions (planet ~55% of width at large) assume the mock's
-  // tall aspect; real families are squarer, so the planet canvas flexes
-  // to the height left by label/events and scales its drawing to fit —
-  // same drawing, largest size the family allows.
-  private func system(events maxEvents: Int) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if family == .systemLarge {
-        Text(entry.data.weekday.uppercased())
-          .font(.system(size: 13, weight: .semibold))
-          .kerning(13 * 0.14)
-          .foregroundStyle(muted)
-      }
-      PlanetView(lit: entry.lit, phase: entry.phase)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.easeInOut(duration: 1.4), value: entry.lit)
+  /// Second line only when unconfigured, so setup is never a
+  /// truncated dead end — and says which side is broken.
+  private var stateSubline: String? {
+    guard !entry.data.configured else { return nil }
+    return entry.data.containerAccessible
+      ? "to set up the widget"
+      : "widget can't reach its app group"
+  }
+
+  private func label(size: CGFloat, alignment: Alignment = .center) -> some View {
+    VStack(alignment: alignment == .center ? .center : .leading, spacing: 1) {
       Text(stateLabel)
-        .font(.system(size: family == .systemSmall ? 17 : 24, weight: .semibold))
+        .font(.system(size: size, weight: .semibold))
         .foregroundStyle(cream)
-        .frame(maxWidth: .infinity)
-        .padding(.top, 2)
-        .padding(.bottom, maxEvents > 0 ? 14 : 0)
-      ForEach(entry.data.events.prefix(maxEvents)) { event in
-        HStack(spacing: 10) {
-          Circle().fill(coral).frame(width: 8, height: 8)
-          Text("\(event.title) · \(event.when)")
-            .font(.system(size: 16))
-            .foregroundStyle(muted)
-            .lineLimit(1)
-        }
-        .padding(.bottom, 9)
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+      if let sub = stateSubline {
+        Text(sub)
+          .font(.system(size: max(size - 4, 11)))
+          .foregroundStyle(muted)
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
       }
     }
-    .padding(.horizontal, family == .systemSmall ? 16 : 30)
-    .padding(.vertical, family == .systemSmall ? 14 : 26)
+    .frame(maxWidth: .infinity, alignment: alignment)
+  }
+
+  private func eventRows(_ maxEvents: Int) -> some View {
+    ForEach(entry.data.events.prefix(maxEvents)) { event in
+      HStack(spacing: 10) {
+        Circle().fill(coral).frame(width: 8, height: 8)
+        Text("\(event.title) · \(event.when)")
+          .font(.system(size: 16))
+          .foregroundStyle(muted)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+      }
+      .padding(.bottom, 9)
+    }
+  }
+
+  // Explicit GeometryReader sizing throughout: a flexing Canvas in a
+  // VStack collapsed to a thumbnail in systemSmall on device. Planet
+  // proportions follow the approved mock (dominant disc, label below,
+  // coral-dot events); small/medium use PlanetView's tight framing.
+  private func system(events maxEvents: Int) -> some View {
+    GeometryReader { geo in
+      switch family {
+      case .systemSmall:
+        // Planet ~2/3 of the widget, label over the starfield below.
+        let side = min(geo.size.width, geo.size.height) * 0.94
+        ZStack(alignment: .bottom) {
+          PlanetView(lit: entry.lit, phase: entry.phase, fill: true)
+            .frame(width: side, height: side)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .offset(y: -side * 0.04)
+            .animation(.easeInOut(duration: 1.4), value: entry.lit)
+          label(size: 16)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+        }
+      case .systemMedium:
+        let side = geo.size.height - 16
+        HStack(spacing: 14) {
+          PlanetView(lit: entry.lit, phase: entry.phase, fill: true)
+            .frame(width: side, height: side)
+            .animation(.easeInOut(duration: 1.4), value: entry.lit)
+          VStack(alignment: .leading, spacing: 0) {
+            label(size: 20, alignment: .leading)
+              .padding(.bottom, 10)
+            eventRows(maxEvents)
+            Spacer(minLength: 0)
+          }
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+      default:
+        // Large: the mock layout verbatim.
+        let canvasH = min(
+          geo.size.height * 0.56, (geo.size.width - 60) * 640 / 720)
+        VStack(alignment: .leading, spacing: 0) {
+          Text(entry.data.weekday.uppercased())
+            .font(.system(size: 13, weight: .semibold))
+            .kerning(13 * 0.14)
+            .foregroundStyle(muted)
+          PlanetView(lit: entry.lit, phase: entry.phase)
+            .frame(maxWidth: .infinity)
+            .frame(height: canvasH)
+            .animation(.easeInOut(duration: 1.4), value: entry.lit)
+          label(size: 24)
+            .padding(.top, 2)
+            .padding(.bottom, 14)
+          eventRows(maxEvents)
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 30)
+        .padding(.vertical, 26)
+      }
+    }
   }
 
   private var rectangular: some View {
     HStack(spacing: 10) {
-      PlanetView(lit: entry.lit, phase: entry.phase, showStars: false)
+      PlanetView(lit: entry.lit, phase: entry.phase, showStars: false, fill: true)
         .frame(width: 52, height: 46)
       VStack(alignment: .leading, spacing: 2) {
         Text(stateLabel)

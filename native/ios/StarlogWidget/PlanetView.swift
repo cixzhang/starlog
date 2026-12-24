@@ -74,6 +74,11 @@ struct PlanetView: View, Animatable {
   /// Rotation phase in radians.
   var phase: Double
   var showStars: Bool = true
+  /// Tight framing for small/medium/accessory: scale so the orbit
+  /// nearly fills the canvas (planet ~70% of canvas) instead of the
+  /// mock's tall-canvas framing (planet 55% of width), which reads
+  /// tiny in a square widget. Large keeps the mock framing exactly.
+  var fill: Bool = false
 
   var animatableData: AnimatablePair<Double, Double> {
     get { AnimatablePair(lit, phase) }
@@ -86,7 +91,10 @@ struct PlanetView: View, Animatable {
   var body: some View {
     Canvas { ctx, size in
       // Mock coordinate space: 720x640, planet R=196 at (360, 314).
-      let s = min(size.width / 720, size.height / 640)
+      let s =
+        fill
+        ? min(size.width, size.height) / 545
+        : min(size.width / 720, size.height / 640)
       let cx = size.width / 2
       let cy = size.height / 2 - 6 * s
       let r = 196 * s

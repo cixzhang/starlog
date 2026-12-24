@@ -18,7 +18,7 @@ export async function loadConfig(): Promise<StoredConfig | null> {
   ]);
   if (!url || !anonKey) return null;
   // Keep the widget's app-group copy current on every launch.
-  publishSharedConfig(url, anonKey);
+  await publishSharedConfig(url, anonKey);
   return {url, anonKey};
 }
 
@@ -27,13 +27,13 @@ export async function saveConfig(cfg: StoredConfig): Promise<void> {
   const anonKey = cfg.anonKey.trim();
   await SecureStore.setItemAsync(URL_KEY, url);
   await SecureStore.setItemAsync(ANON_KEY, anonKey);
-  publishSharedConfig(url, anonKey);
+  await publishSharedConfig(url, anonKey);
 }
 
 export async function clearConfig(): Promise<void> {
   await SecureStore.deleteItemAsync(URL_KEY);
   await SecureStore.deleteItemAsync(ANON_KEY);
-  clearSharedConfig();
+  await clearSharedConfig();
   client = null;
   tenantIdCache = null;
 }

@@ -2,7 +2,7 @@
 // mark + calendar/journal toggle + settings, themed page background.
 import React, {useCallback, useEffect, useState} from 'react';
 import {AppState, Image, Linking, ScrollView, StyleSheet, View} from 'react-native';
-import {SecureStore, reloadWidgets} from './native';
+import {SecureStore, publishSharedConfig} from './native';
 import {
   AstryxAppRoot,
   Banner,
@@ -12,6 +12,7 @@ import {
   Text,
   Token,
   useAstryx,
+  useInsets,
 } from '@astryxdesign/react-native';
 import {isoWeekday, toISODate} from './dates';
 
@@ -51,6 +52,7 @@ function Shell({
   onMode: (m: ThemeMode) => void;
 }) {
   const {tokens} = useAstryx();
+  const insets = useInsets();
   const [config, setConfig] = useState<StoredConfig | null | undefined>(
     undefined,
   );
@@ -90,16 +92,22 @@ function Shell({
       );
   }, [config]);
 
-  // Refetch on every foreground, like the PWA; keep the widget fresh too.
+  // Refetch on every foreground, like the PWA. Also republish the
+  // widget's app-group config (write awaited before the timeline
+  // reload inside publishSharedConfig): if the first publish was
+  // lost — widget added later, entitlement fixed by an update —
+  // foregrounding the app heals it instead of leaving a dead end.
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => {
       if (state === 'active') {
         setRefreshNonce(n => n + 1);
-        reloadWidgets();
+        if (config) {
+          void publishSharedConfig(config.url, config.anonKey);
+        }
       }
     });
     return () => sub.remove();
-  }, []);
+  }, [config]);
 
   // Widget deep link: starlog://today opens the journal on today.
   useEffect(() => {
@@ -142,10 +150,28 @@ function Shell({
 
   return (
     <View
-      style={[styles.root, {backgroundColor: tokens.color.backgroundBody}]}>
+      style={[
+        styles.root,
+        {
+          backgroundColor: tokens.color.backgroundBody,
+          // Duo status chrome is a right-edge strip; insets keep the
+          // header icons and content clear of it (and of the home
+          // indicator at the bottom). Astryx surfaces (Settings
+          // sheet) consume the same insets themselves — no double pad.
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+          paddingBottom: insets.bottom,
+        },
+      ]}>
       {config ? (
         <View
-          style={[styles.header, {borderBottomColor: tokens.color.border}]}>
+          style={[
+            styles.header,
+            {
+              borderBottomColor: tokens.color.border,
+              paddingTop: Math.max(insets.top, 12),
+            },
+          ]}>
           <HStack gap={2} vAlign="center">
             <Image
               source={require('../assets/logo.png')}
@@ -258,6 +284,11 @@ function Shell({
         mode={mode}
         onMode={setMode}
         onDisconnect={() => void disconnect()}
+        onSyncWidget={
+          config
+            ? () => publishSharedConfig(config.url, config.anonKey)
+            : undefined
+        }
       />
     </View>
   );
@@ -284,7 +315,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 20,
-    paddingTop: 12,
     paddingBottom: 10,
     borderBottomWidth: 1,
   },

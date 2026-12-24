@@ -31,6 +31,9 @@ struct WidgetEvent: Identifiable {
 
 struct WidgetData {
   var configured: Bool
+  /// False when this extension lacks the app-group entitlement —
+  /// distinguishes "app never published" from "signing stripped it".
+  var containerAccessible: Bool = true
   var enteredToday: Bool
   var events: [WidgetEvent]
   var weekday: String
@@ -46,8 +49,11 @@ struct WidgetData {
       weekday: "Wednesday")
   }
 
-  static let unconfigured = WidgetData(
-    configured: false, enteredToday: false, events: [], weekday: "")
+  static func unconfigured(containerAccessible: Bool) -> WidgetData {
+    WidgetData(
+      configured: false, containerAccessible: containerAccessible,
+      enteredToday: false, events: [], weekday: "")
+  }
 }
 
 enum StarlogAPI {
@@ -81,7 +87,12 @@ enum StarlogAPI {
   }
 
   static func fetch(now: Date) async -> WidgetData {
-    guard let config = WidgetConfig.load() else { return .unconfigured }
+    guard let config = WidgetConfig.load() else {
+      return .unconfigured(
+        containerAccessible: FileManager.default.containerURL(
+          forSecurityApplicationGroupIdentifier: "group.com.cixzhang.starlog")
+          != nil)
+    }
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = config.timezone
 

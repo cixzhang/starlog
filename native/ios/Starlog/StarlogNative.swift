@@ -156,6 +156,17 @@ final class StarlogNative: NSObject {
 
   // MARK: - Widget shared config
 
+  /// The app-group container, or nil when the entitlement is absent.
+  /// This is the definitive check: without
+  /// com.apple.security.application-groups in the signed binary
+  /// (e.g. stripped between the unsigned archive and export
+  /// re-signing), UserDefaults(suiteName:) writes silently go
+  /// nowhere and the widget reads an empty suite forever.
+  private var sharedContainerURL: URL? {
+    FileManager.default.containerURL(
+      forSecurityApplicationGroupIdentifier: Self.appGroup)
+  }
+
   @objc(setSharedConfig:anonKey:timezone:resolver:rejecter:)
   func setSharedConfig(
     _ url: String,
@@ -164,10 +175,28 @@ final class StarlogNative: NSObject {
     resolver resolve: @escaping RCTPromiseResolveBlock,
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
-    let defaults = UserDefaults(suiteName: Self.appGroup)
-    defaults?.set(url, forKey: "supabaseURL")
-    defaults?.set(anonKey, forKey: "supabaseAnonKey")
-    defaults?.set(timezone, forKey: "timezone")
+    guard sharedContainerURL != nil,
+      let defaults = UserDefaults(suiteName: Self.appGroup)
+    else {
+      reject(
+        "app_group_unavailable",
+        "App group \(Self.appGroup) is not accessible; the entitlement "
+          + "did not survive signing, so the widget cannot read config.",
+        nil)
+      return
+    }
+    defaults.set(url, forKey: "supabaseURL")
+    defaults.set(anonKey, forKey: "supabaseAnonKey")
+    defaults.set(timezone, forKey: "timezone")
+    // Read back: a write that doesn't stick must not report success.
+    guard defaults.string(forKey: "supabaseURL") == url,
+      defaults.string(forKey: "supabaseAnonKey") == anonKey
+    else {
+      reject(
+        "app_group_write_failed",
+        "App-group config write did not read back.", nil)
+      return
+    }
     resolve(nil)
   }
 
@@ -182,6 +211,24 @@ final class StarlogNative: NSObject {
     defaults?.removeObject(forKey: "timezone")
     defaults?.removeObject(forKey: "tenantId")
     resolve(nil)
+  }
+
+  @objc(sharedConfigStatus:rejecter:)
+  func sharedConfigStatus(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    let defaults = UserDefaults(suiteName: Self.appGroup)
+    let url = defaults?.string(forKey: "supabaseURL") ?? ""
+    let anonKey = defaults?.string(forKey: "supabaseAnonKey") ?? ""
+    resolve([
+      "appGroup": Self.appGroup,
+      "containerAccessible": sharedContainerURL != nil,
+      "hasConfig": !url.isEmpty && !anonKey.isEmpty,
+      "hasTenant": !(defaults?.string(forKey: "tenantId") ?? "").isEmpty,
+      // Host only; never surface the anon key in diagnostics.
+      "configHost": URL(string: url)?.host ?? NSNull(),
+    ] as [String: Any])
   }
 
   @objc(reloadWidgets:rejecter:)
