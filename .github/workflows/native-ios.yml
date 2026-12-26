@@ -97,12 +97,13 @@ jobs:
       # Archive ad-hoc signed: automatic signing at archive time wants a
       # development profile, which needs a registered device on the team.
       # The export step below re-signs with an App Store distribution
-      # profile (no device needed) via the ASC API key. Ad-hoc (not
-      # CODE_SIGNING_ALLOWED=NO) so CODE_SIGN_ENTITLEMENTS are embedded
-      # in the archived app/appex for export to preserve — fully
-      # unsigned archives export without the app-group entitlement
-      # even when the portal capability is enabled (2026-12-26).
-      - name: Archive (ad-hoc; signed at export)
+      # profile (no device needed) via the ASC API key. Fully unsigned
+      # archives embed no entitlements, and export then strips the
+      # app-group entitlement even with the portal capability enabled
+      # (2026-12-26) — the inject step below codesigns the archived
+      # app/appex with their entitlements files before export.
+      # (Ad-hoc archive signing is not allowed with the iOS SDK.)
+      - name: Archive (unsigned; signed at export)
         run: |
           WORKSPACE=$(ls -d ios/*.xcworkspace | head -1)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
@@ -118,10 +119,15 @@ jobs:
             -archivePath build/Starlog.xcarchive \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_REQUIRED=YES \
-            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
             archive
+      - name: Inject entitlements into archive
+        run: |
+          APP=$(ls -d build/Starlog.xcarchive/Products/Applications/*.app | head -1)
+          codesign -f -s - --entitlements ios/StarlogWidget/StarlogWidget.entitlements "$APP"/PlugIns/*.appex
+          codesign -f -s - --entitlements ios/Starlog/Starlog.entitlements "$APP"
+          codesign -d --entitlements :- "$APP" | grep -A2 application-groups
       - name: Export IPA
         run: |
           cat > build/ExportOptions.plist <<EOF
