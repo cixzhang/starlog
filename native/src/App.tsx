@@ -7,7 +7,6 @@ import {
   AstryxAppRoot,
   Banner,
   HStack,
-  Heading,
   IconButton,
   Text,
   Token,
@@ -179,9 +178,9 @@ function Shell({
               resizeMode="contain"
               accessibilityLabel="Starlog logo"
             />
-            <Heading level={1}>Starlog</Heading>
           </HStack>
           {tab === 'journal' ? (
+            <View style={styles.switcher} pointerEvents="box-none">
             <HStack gap={1} vAlign="center">
               <IconButton
                 icon="chevronLeft"
@@ -207,6 +206,7 @@ function Shell({
                 onClick={() => weekdayCtl?.move(1)}
               />
             </HStack>
+            </View>
           ) : (
             <View />
           )}
@@ -311,12 +311,23 @@ export function App() {
 const styles = StyleSheet.create({
   root: {flex: 1},
   header: {
+    position: 'relative',
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 20,
     paddingBottom: 10,
     borderBottomWidth: 1,
+  },
+  // Exactly centered regardless of logo/icon widths.
+  switcher: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   logoSmall: {width: 36, height: 36},
   center: {flex: 1, alignItems: 'center', justifyContent: 'center'},
